@@ -1,0 +1,11 @@
+data/
+node_modules/
+.env*
+!.env.example
+qa-data/
+*.mp4
+*.webm
+*.mfstory
+*.dpapi
+*.pem
+*.key

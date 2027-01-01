@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#526550">
+  <title>우리의 시간 · 메모리 필름</title>
+  <link rel="manifest" href="./studio/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./studio/icon-192.png">
+  <link rel="stylesheet" href="./portal.css">
+  <link rel="stylesheet" href="./account.css">
+  <link rel="stylesheet" href="./account-header.css?v=1.9">
+  <link rel="stylesheet" href="./quiz-editor.css">
+</head>
+<body>
+  <header>
+    <a href="./" class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg width="27" height="27" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+          <path d="M4 8h4l2.3-3h7.4L20 8h4a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z"/>
+          <circle cx="14" cy="15" r="5"/><path d="M21 11h2"/>
+        </svg>
+      </span>
+      <span>우리의 시간 <small>MEMORY FILM STUDIO</small></span>
+    </a>
+    <nav class="account-nav" aria-label="회원 메뉴">
+      <a id="headerLogin" class="account-trigger" href="./?view=login">로그인</a>
+      <button id="accountTrigger" class="account-trigger" type="button" aria-haspopup="dialog" hidden>회원정보</button>
+      <button id="accountLogout" class="account-trigger account-logout" type="button" hidden>로그아웃</button>
+    </nav>
+  </header>
+  <dialog id="leaveDialog" class="account-dialog" aria-labelledby="leaveHeading" aria-describedby="leaveMessage">
+    <h2 id="leaveHeading">저장하시겠습니까?</h2>
+    <p id="leaveMessage">작성 중인 내용을 임시 저장한 뒤 이동할 수 있어요.</p>
+    <div class="leave-actions">
+      <button type="button" class="subtle" id="leaveCancel" autofocus>계속 편집</button>
+      <button type="button" class="secondary" id="leaveDiscard">저장 없이 이동</button>
+      <button type="button" class="primary" id="leaveSave">저장 후 이동</button>
+    </div>
+    <p id="leaveError" class="error" role="status" hidden></p>
+  </dialog>
+  <main>
+    <noscript><a href="./studio/">스튜디오 홈 열기</a></noscript>
+    <section id="login" aria-labelledby="authTitle" hidden>
+      <div class="memory">
+        <p class="eyebrow">OUR MEMORY FILM</p>
+        <h1>우리의 순간을<br>한 편의 영화로.</h1>
+      </div>
+      <div class="account">
+        <h2 id="authTitle">로그인</h2>
+        <p id="authHint">사진과 이야기를 이어서 기록해 보세요.</p>
+        <form id="loginForm" method="post">
+          <label id="userField">아이디
+            <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="아이디 입력" required maxlength="30">
+          </label>
+          <div id="passwordField"><label for="password" id="passwordLabel">비밀번호</label>
+            <span class="password-box">
+              <input id="password" name="password" type="password" autocomplete="current-password" placeholder="비밀번호 입력" required maxlength="128">
+              <button type="button" id="reveal" aria-label="비밀번호 보기" aria-pressed="false">
+                <svg width="21" height="21" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.7" aria-hidden="true">
+                  <path d="M2 12S5 5.5 12 5.5 22 12 22 12s-3 6.5-10 6.5S2 12 2 12Z"/>
+                  <circle cx="12" cy="12" r="3"/><path id="eyeSlash" d="M3 3l18 18" hidden/>
+                </svg>
+              </button>
+            </span>
+          </div>
+          <label id="repeatField" hidden>새 비밀번호 확인
+            <input id="repeatPassword" name="repeatPassword" type="password" autocomplete="new-password" placeholder="새 비밀번호 다시 입력" required maxlength="128" disabled>
+          </label>
+          <label id="emailField" hidden>이메일<span id="emailOptional">(선택)</span>
+            <input id="email" name="email" type="email" autocomplete="email" placeholder="name@example.com" maxlength="254" disabled>
+          </label>
+          <p id="authStatus" role="status" aria-live="polite"></p>
+          <button type="submit" class="primary" id="authSubmit">로그인</button>
+        </form>
+        <div class="account-links">
+          <button type="button" data-view="register">회원가입</button>
+          <button type="button" data-view="forgot">비밀번호 찾기</button>
+          <button type="button" data-view="login" hidden>로그인으로 돌아가기</button>
+        </div>
+      </div>
+    </section>
+    <div id="status" role="status" aria-live="polite"></div>
+    <label id="orderPicker" hidden>내 영화 선택<select id="myOrders"></select></label>
+    <section id="customer" hidden></section>
+    <section id="admin" hidden></section>
+  </main>
+  <footer>우리의 시간 · 개인 사진은 주문 제작 목적으로만 사용합니다.</footer>
+  <script type="module" src="./portal.js?v=1.1"></script>
+</body>
+</html>

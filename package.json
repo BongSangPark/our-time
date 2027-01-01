@@ -1,0 +1,19 @@
+{
+  "name": "memoryfilm-customer",
+  "private": true,
+  "type": "module",
+  "version": "0.2.0",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "admin": "node setup-admin.mjs",
+    "smtp": "node setup-smtp.mjs"
+  },
+  "engines": {
+    "node": ">=20.12"
+  },
+  "dependencies": {
+    "nodemailer": "^11.4.1",
+    "ws": "^8.23.4"
+  }
+}
