@@ -40,12 +40,17 @@ async function readMusic(spans, context) {
   return new Map(entries);
 }
 
-async function addSound(source, timeline, totalFrames, fps, musicEnabled) {
-  const spans = musicEnabled ? musicSpans(timeline) : [];
-  const tracks = spans.length ? await readMusic(spans, new OfflineAudioContext(2, 1, SAMPLE_RATE)) : new Map();
+async function addSound(source, timeline, totalFrames, fps, musicEnabled, customMusic) {
+  const music = musicEnabled ? customMusic : null;
+  const originalSpans = musicEnabled && !music ? musicSpans(timeline) : [];
+  const tracks = originalSpans.length
+    ? await readMusic(originalSpans, new OfflineAudioContext(2, 1, SAMPLE_RATE)) : new Map();
   const voices = timeline.filter(({seg}) => !!seg.voice);
   const chunkSize = SAMPLE_RATE * 20;
   const sampleCount = Math.ceil(totalFrames / fps * SAMPLE_RATE);
+  const spans = music
+    ? [{buffer:music, start:0, end:sampleCount / SAMPLE_RATE}]
+    : originalSpans.map(({track, start, end}) => ({buffer:tracks.get(track), start, end}));
   for (let sample = 0; sample < sampleCount; sample += chunkSize) {
     const size = Math.min(chunkSize, sampleCount - sample);
     const start = sample / SAMPLE_RATE, end = (sample + size) / SAMPLE_RATE;
@@ -53,15 +58,14 @@ async function addSound(source, timeline, totalFrames, fps, musicEnabled) {
     const musicGain = mixer.createGain();
     musicGain.gain.value = MUSIC_LEVEL;
     musicGain.connect(mixer.destination);
-    for (const span of spans) {
-      if (span.end <= start || span.start >= end) continue;
-      const buffer = tracks.get(span.track);
+    for (const {buffer, start:spanStart, end:spanEnd} of spans) {
+      if (spanEnd <= start || spanStart >= end) continue;
       const entry = mixer.createBufferSource();
       entry.buffer = buffer;
       entry.loop = true;
       entry.connect(musicGain);
-      entry.start(Math.max(0, span.start - start), Math.max(0, start - span.start) % buffer.duration);
-      entry.stop(Math.min(end, span.end) - start);
+      entry.start(Math.max(0, spanStart - start), Math.max(0, start - spanStart) % buffer.duration);
+      entry.stop(Math.min(end, spanEnd) - start);
     }
     for (const {seg, start:voiceStart, end:sceneEnd} of voices) {
       const voiceEnd = Math.min(sceneEnd, voiceStart + seg.voice.duration);
@@ -94,7 +98,7 @@ async function* clipFrames(motion, offsets) {
   }
 }
 
-export async function writeFixedFilm(canvas, segments, draw, onProgress, {musicEnabled, fps, bitrate, motionClock, motionStillTime}) {
+export async function writeFixedFilm(canvas, segments, draw, onProgress, {musicEnabled, customMusic = null, fps, bitrate, motionClock, motionStillTime}) {
   const hasSound = musicEnabled || segments.some(seg => seg.voice);
   const dimensions = {width:canvas.width, height:canvas.height, bitrate};
   const channels = {numberOfChannels:2, sampleRate:SAMPLE_RATE, bitrate:AUDIO_BITRATE};
@@ -149,7 +153,7 @@ export async function writeFixedFilm(canvas, segments, draw, onProgress, {musicE
   }
   try {
     await output.start();
-    await Promise.all([video(), audio && addSound(audio, timeline, frameCount, fps, musicEnabled).then(() => audio.close())]);
+    await Promise.all([video(), audio && addSound(audio, timeline, frameCount, fps, musicEnabled, customMusic).then(() => audio.close())]);
     await output.finalize();
   } catch (error) {
     await output.cancel();

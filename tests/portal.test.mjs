@@ -61,10 +61,16 @@ for (const size of [192,512]) {
   assert.equal(response.body.readUInt32BE(16),size);
   assert.equal(response.body.readUInt32BE(20),size);
 }
-assert.equal((await anonymous('/studio/sw.js')).status,200);
+const studioWorker = await anonymous('/studio/sw.js');
+assert.equal(studioWorker.status,200);
+const studioScript = publicStudio.body.toString().match(/src="(\.\/app\.js\?v=[\d.]+)"/)?.[1];
+assert.ok(studioScript);
+assert.ok(studioWorker.body.toString().includes(JSON.stringify(studioScript)));
 assert.match(publicStudio.body.toString(), /id="loginRequired"/);
 assert.match(publicStudio.body.toString(), /로그인해야 사진을 추가하고 스토리 영화를 만들 수 있어요/);
 assert.match(publicStudio.body.toString(), /id="addPhoto"/);
+assert.match(publicStudio.body.toString(), /id="music"[^>]*\bchecked\b/);
+assert.match(publicStudio.body.toString(), /id="backgroundAudioFile"[^>]*\bhidden\b/);
 assert.match(publicStudio.body.toString(), /id="createFilmIcon"/);
 assert.match(publicStudio.body.toString(), /<dialog id="filmIconDialog"/);
 assert.match(publicStudio.body.toString(), /id="aiConsent"/);
@@ -100,7 +106,7 @@ const studioURL = '/studio/?order=0123456789abcdef01234567';
 const studio = await admin(studioURL);
 assert.equal(studio.status,200);
 assert.match(studio.body.toString(), /id="chapterDialog"/);
-assert.match(studio.body.toString(), /app\.js\?v=1\.52/);
+assert.ok(studio.body.toString().includes(JSON.stringify(studioScript)));
 assert.match(studio.body.toString(), /최대 30장/);
 assert.match(studio.body.toString(), /<dialog id="photoLimitDialog"/);
 assert.match(studio.body.toString(), /id="accountTrigger"[^>]*>회원정보/);

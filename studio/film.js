@@ -656,7 +656,7 @@ export class Music {
     this.musicInput = null;
     this.fadingMusic = new Map();
     this.musicBuffers = new Map();
-    this.musicChapter = null;
+    this.musicKey = null;
     this.musicOffset = 0;
     this.musicStartedAt = 0;
     this.pendingMusic = null;
@@ -707,7 +707,8 @@ export class Music {
     }
   }
 
-  prepare(chapter) {
+  prepare(chapter, customMusic = null) {
+    if (customMusic) return Promise.resolve(customMusic);
     const track = musicTrack(chapter);
     if (!this.musicBuffers.has(track)) {
       const pending = fetch(new URL(`./demo/music-${track}.wav`, import.meta.url))
@@ -724,14 +725,14 @@ export class Music {
     return this.musicBuffers.get(track);
   }
 
-  async set(chapter, enabled = true) {
+  async set(chapter, enabled = true, {customMusic = null, elapsed = 0} = {}) {
     if (!enabled) {
       this.pauseMusic();
       return;
     }
-    const track = musicTrack(chapter);
-    if (this.pendingMusic?.track === track) return this.pendingMusic.promise;
-    if (this.musicSource && this.musicChapter === track) {
+    const key = customMusic || musicTrack(chapter);
+    if (this.pendingMusic?.key === key) return this.pendingMusic.promise;
+    if (this.musicSource && this.musicKey === key) {
       if (this.pendingMusic) {
         this.musicToken++;
         this.pendingMusic = null;
@@ -739,13 +740,15 @@ export class Music {
       return;
     }
     const token = ++this.musicToken;
-    const pending = this.prepare(chapter).then(buffer => {
+    const pending = this.prepare(chapter, customMusic).then(buffer => {
       if (token !== this.musicToken) return;
       const context = this.context();
       if (context.state !== "running") throw Error("소리를 시작하지 못했어요. 재생 버튼을 다시 눌러 주세요.");
       const previous = this.musicSource;
       const previousInput = this.musicInput;
-      const offset = this.musicChapter === track ? this.musicOffset : 0;
+      const offset = customMusic
+        ? Math.max(0, elapsed) % buffer.duration
+        : this.musicKey === key ? this.musicOffset : 0;
       const now = context.currentTime;
       const source = context.createBufferSource();
       const input = context.createGain();
@@ -763,7 +766,7 @@ export class Music {
       }
       this.musicSource = source;
       this.musicInput = input;
-      this.musicChapter = track;
+      this.musicKey = key;
       this.musicOffset = offset;
       this.musicStartedAt = now;
       if (previous) {
@@ -783,7 +786,7 @@ export class Music {
     }).finally(() => {
       if (token === this.musicToken) this.pendingMusic = null;
     });
-    this.pendingMusic = {track, promise:pending};
+    this.pendingMusic = {key, promise:pending};
     return pending;
   }
 
@@ -792,8 +795,13 @@ export class Music {
     this.pendingMusic = null;
     const source = this.musicSource;
     if (source) {
-      const played = Math.max(0, this.ctx.currentTime - this.musicStartedAt);
-      this.musicOffset = (this.musicOffset + played) % source.buffer.duration;
+      if (typeof this.musicKey === "number") {
+        const played = Math.max(0, this.ctx.currentTime - this.musicStartedAt);
+        this.musicOffset = (this.musicOffset + played) % source.buffer.duration;
+      } else {
+        this.musicKey = null;
+        this.musicOffset = 0;
+      }
       source.stop();
       source.disconnect();
       this.musicInput.disconnect();
@@ -842,12 +850,12 @@ export class Music {
     this.stopVoice();
   }
 }
-export async function recordFilm(canvas, segments, music, enabled, onProgress) {
+export async function recordFilm(canvas, segments, music, enabled, onProgress, customMusic = null) {
   if (typeof VideoEncoder === "function") {
     try {
-      const {writeFixedFilm} = await import("./film-export.js?v=3");
+      const {writeFixedFilm} = await import("./film-export.js?v=4");
       const result = await writeFixedFilm(canvas, segments, draw, onProgress, {
-        musicEnabled:enabled, fps:FILM_FPS, bitrate:OUTPUT_BITRATE, motionClock, motionStillTime
+        musicEnabled:enabled, customMusic, fps:FILM_FPS, bitrate:OUTPUT_BITRATE, motionClock, motionStillTime
       });
       if (result) return result;
     } catch (error) {
@@ -855,10 +863,10 @@ export async function recordFilm(canvas, segments, music, enabled, onProgress) {
     }
   }
   onProgress(0, true);
-  return {...await recordInRealTime(canvas, segments, music, enabled, onProgress), compatibility:true};
+  return {...await recordInRealTime(canvas, segments, music, enabled, onProgress, customMusic), compatibility:true};
 }
 
-async function recordInRealTime(canvas, segments, music, enabled, onProgress) {
+async function recordInRealTime(canvas, segments, music, enabled, onProgress, customMusic) {
   if (!window.MediaRecorder || !canvas.captureStream) {
     throw Error("이 브라우저에서 영상 저장 기능을 지원하지 않습니다.");
   }
@@ -876,7 +884,7 @@ async function recordInRealTime(canvas, segments, music, enabled, onProgress) {
       const audio = await music.start();
       for (const track of audio.getAudioTracks()) stream.addTrack(track);
     }
-    if (enabled) {
+    if (enabled && !customMusic) {
       const chapters = new Set(segments.map(segment => segment.chapter ?? 0));
       await Promise.all([...chapters].map(chapter => music.prepare(chapter)));
     }
@@ -915,7 +923,7 @@ async function recordInRealTime(canvas, segments, music, enabled, onProgress) {
           }
           if (position.index !== lastIndex) {
             lastIndex = position.index;
-            void music.set(position.seg.chapter ?? 0, enabled).catch(reject);
+            void music.set(position.seg.chapter ?? 0, enabled, {customMusic, elapsed:time}).catch(reject);
             music.speak(position.seg.voice, position.offset);
           }
           onProgress(time / total);

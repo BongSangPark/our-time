@@ -60,6 +60,15 @@ input:focus,textarea:focus,select:focus{outline:2px solid #c9a48a;outline-offset
 #studio-home { scroll-margin-top:86px; }
 #projectFields { margin:0; padding:0; border:0; min-inline-size:0; }
 #projectFields :is(input,select):disabled { opacity:1; color:var(--ink); -webkit-text-fill-color:var(--ink); }
+.background-audio { margin:12px 0 16px; }
+.background-audio > .toggle { margin:0 0 8px; }
+.background-audio-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.background-audio-actions button { min-height:44px; padding:7px 12px; }
+.background-audio-actions button[hidden] { display:none; }
+.background-audio .fine { margin:6px 0 0; }
+#backgroundAudioStatus { color:var(--dark); overflow-wrap:anywhere; }
+#backgroundAudioStatus[data-error] { color:#943f34; }
+#backgroundAudioStatus:empty { display:none; }
 #loginRequired p { margin:12px 0 20px; word-break:keep-all; }
 #loginRequired .dialog-actions a { padding:9px 13px; font-size:14px; }
 .story-export { display:flex; justify-content:flex-end; margin-top:20px; }

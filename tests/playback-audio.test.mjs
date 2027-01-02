@@ -54,6 +54,25 @@ async function bundledWav(url) {
   return new Response(await readFile(url));
 }
 
+test('업로드 음악은 장이 바뀌어도 이어지고 다시 재생할 때 영화 위치를 따른다', async t => {
+  const started = installAudioMock(t, () => assert.fail('Custom music must not load a bundled track.'));
+  const customMusic = {duration:5};
+  const music = new Music();
+  await music.start();
+  assert.equal(await music.prepare(0, customMusic), customMusic);
+  await music.set(0, true, {customMusic, elapsed:6});
+  assert.equal(started[0].buffer, customMusic);
+  assert.equal(started[0].loop, true);
+  assert.equal(started[0].offset, 1);
+
+  await music.set(1, true, {customMusic, elapsed:10});
+  assert.equal(started.length, 1);
+  await music.set(1, false, {customMusic, elapsed:10});
+  assert.equal(started[0].stopped, true);
+  await music.set(0, true, {customMusic, elapsed:17});
+  assert.equal(started[1].offset, 2);
+});
+
 test('번들 배경음악을 Web Audio에서 반복 재생하고 멈춘 위치에서 이어 재생한다', async t => {
   let fetches = 0;
   const started = installAudioMock(t, async url => {

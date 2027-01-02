@@ -1,4 +1,4 @@
-import {CHAPTERS,FILM_FPS,fmt,draw,faceSafeAspectRange,at,lengthOf,Music,recordFilm,FilmClips,loadMotionClip,sizeFilmCanvas} from "./film.js?v=1.21";
+import {CHAPTERS,FILM_FPS,fmt,draw,faceSafeAspectRange,at,lengthOf,Music,recordFilm,FilmClips,loadMotionClip,sizeFilmCanvas} from "./film.js?v=1.22";
 import {detectPhotoFaces, detectMotionFaces} from "./faces.js?v=2";
 import {initOccasions,descriptions} from "./occasion.js?v=1.13";
 import {editorSnapshot, guardHome} from "./home.js?v=1.2";
@@ -6,7 +6,8 @@ import {photoQuestions} from "./photo-quizzes.js";
 import {mountQuizEditor} from "./quiz-editor.js";
 import {chapterQuizzes, customQuizzes, yearQuiz} from "./quizzes.js";
 import {initChapters} from "./chapters.js";
-import {canUsePhoto, canUseScenarioVideo, packScenario, readScenario, matchPhotoNames, extractMotionPhoto, encodeNarrationWav} from "./scenario.js?v=1.23";
+import {canUsePhoto, canUseScenarioVideo, packScenario, readScenario, matchPhotoNames, extractMotionPhoto, encodeNarrationWav,
+  BACKGROUND_AUDIO_ACCEPT, backgroundAudioFileType, MAX_BACKGROUND_AUDIO_BYTES} from "./scenario.js?v=1.24";
 import {motionAvailability, createPhotoMotion} from "./pixverse.js?v=3";
 import {initAccountHeader} from "../account-header.js?v=1.9";
 const $=id=>document.getElementById(id),el=(tag,cls,text)=>{let e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
@@ -25,6 +26,7 @@ let startingPlayback = false, voiceServiceError = "";
 let projectFraming, previousFraming, paintedPhoto;
 let motionService, motionRequest, motionOwner, motionChecking = false, motionFeedback = "";
 let filmIcon, filmIconRequest, filmIconReady, filmIconFeedback = "";
+let backgroundAudio, loadingBackgroundAudio = false, backgroundAudioRevision = 0;
 let orderAllowsFilmIcon = mfOrderId ? undefined : true;
 const motionJobs = new WeakMap();
 const motionProviderLabel = provider => provider === "wan" ? "Wan 2.2" : "PixVerse";
@@ -71,7 +73,7 @@ async function photoAsset(blob, src, savedVideo = null, videoSource = "pixverse"
 }
 function pause(){running=false;cancelAnimationFrame(raf);previewClips.pause();music.stop();window.speechSynthesis?.cancel();$("play").textContent=quizWait?"▶ 퀴즈 진행":"▶ 재생"}
 function syncProjectControls() {
-  const busy = building || exporting || openingStory || loadingPhotos || !!subtitleRequest || !!motionRequest;
+  const busy = building || exporting || openingStory || loadingPhotos || loadingBackgroundAudio || !!subtitleRequest || !!motionRequest;
   const hasScenario = photos.length > 0;
   const canPlay = hasScenario && photos.every(photo => photo.img);
   const hasTimeline = canPlay && segments.length > 0 && !dirty;
@@ -116,6 +118,8 @@ function syncProjectControls() {
   for (const id of ["restart", "seek"]) $(id).disabled = busy || !hasTimeline || startingPlayback;
   for (const id of ["downloadStory", "printQuiz"]) $(id).disabled = busy || !hasScenario;
   for (const id of ["addPhoto", "openStory", "emptyDemo", "restoreStoryPhotos"]) $(id).disabled = busy;
+  for (const id of ["music", "chooseBackgroundAudio", "removeBackgroundAudio"]) $(id).disabled = busy || startingPlayback;
+  $("removeBackgroundAudio").hidden = !backgroundAudio;
   const excerpt = $("downloadPreview");
   if (excerpt) excerpt.disabled = busy || !canPlay;
 }
@@ -1219,20 +1223,26 @@ function clearPlaybackSoundError(message) {
   status.textContent = message;
 }
 const audioStartMessage = "브라우저에서 소리를 시작하지 못했어요. 탭의 소리 설정을 확인하고 재생을 다시 눌러 주세요.";
+const originalMusicSelected = () => $("music").checked;
+const customBackgroundMusic = () => originalMusicSelected() ? null : backgroundAudio?.buffer ?? null;
+const backgroundMusicEnabled = () => originalMusicSelected() || Boolean(backgroundAudio);
+
 async function playBackground(chapter) {
+  const customMusic = customBackgroundMusic();
   try {
-    await music.set(chapter, $("music").checked);
-    if ($("music").checked && (running || startingPlayback)) {
+    await music.set(chapter, backgroundMusicEnabled(), {customMusic, elapsed});
+    if (backgroundMusicEnabled() && (running || startingPlayback)) {
       clearPlaybackSoundError("배경음악이 재생 중이에요.");
     }
     return true;
   } catch {
-    reportPlaybackSound("배경음악을 불러오지 못했어요. 네트워크 연결을 확인한 뒤 재생해 주세요.");
+    reportPlaybackSound(customMusic ? "추가한 배경음악을 재생하지 못했어요. 다른 파일을 선택해 주세요."
+      : "배경음악을 불러오지 못했어요. 네트워크 연결을 확인한 뒤 재생해 주세요.");
     return false;
   }
 }
 async function play({prepareVoice = true} = {}) {
-  if (exporting || building || loadingPhotos || openingStory || subtitleRequest || motionRequest || startingPlayback) return;
+  if (exporting || building || loadingPhotos || loadingBackgroundAudio || openingStory || subtitleRequest || motionRequest || startingPlayback) return;
   if (running) {
     pause();
     syncProjectControls();
@@ -1251,7 +1261,7 @@ async function play({prepareVoice = true} = {}) {
   }
   const prepared = narrationForSettings();
   const resume = !rebuild && elapsed < lengthOf(segments) ? at(segments, elapsed) : null;
-  const needsSound = prepare || prepared || $("music").checked || segments.some(seg => seg.voice) ||
+  const needsSound = prepare || prepared || backgroundMusicEnabled() || segments.some(seg => seg.voice) ||
     (rebuild && photos.some(photo => photo.sample));
   startingPlayback = true;
   syncProjectControls();
@@ -1282,17 +1292,19 @@ async function play({prepareVoice = true} = {}) {
     if (elapsed >= total) elapsed = 0;
     const first = at(segments, elapsed);
     const hasVoice = segments.some(segment => segment.voice);
-    if ($("music").checked && first.seg.type !== "quiz") {
-      if (!await playBackground(first.seg.chapter ?? 0) && !hasVoice && $("music").checked) return;
-      const otherChapters = new Set(segments.map(({chapter}) => Math.min(chapter ?? 0, 4)));
-      otherChapters.delete(Math.min(first.seg.chapter ?? 0, 4));
-      for (const chapter of otherChapters) void music.prepare(chapter).catch(() => {});
+    if (backgroundMusicEnabled() && first.seg.type !== "quiz") {
+      if (!await playBackground(first.seg.chapter ?? 0) && !hasVoice && backgroundMusicEnabled()) return;
+      if (originalMusicSelected()) {
+        const otherChapters = new Set(segments.map(({chapter}) => Math.min(chapter ?? 0, 4)));
+        otherChapters.delete(Math.min(first.seg.chapter ?? 0, 4));
+        for (const chapter of otherChapters) void music.prepare(chapter).catch(() => {});
+      }
     }
     if (revision !== startedRevision || !photos.length || exporting || building || openingStory || loadingPhotos || subtitleRequest) {
       music.stop();
       return;
     }
-    if (!$("music").checked) {
+    if (!backgroundMusicEnabled()) {
       music.pauseMusic();
       clearPlaybackSoundError(hasVoice ? "AI 목소리를 재생해요." : "");
       if (!hasVoice && !voiceServiceError) $("playbackSound").textContent = "소리 없이 재생 중이에요. 배경음악을 켜면 소리를 들을 수 있어요.";
@@ -1379,12 +1391,13 @@ $("seek").oninput = () => {
 };
 for (const id of ["mode","duration"]) $(id).onchange = mark;
 $("voiceGender").onchange=async()=>{pause();mark();try{localStorage.setItem("memoryfilm.voiceGender",$("voiceGender").value)}catch{}if(photos.length&&photos.every(p=>p.sample)&&!building&&!exporting)await build(false)};
-$("music").onchange = async () => {
-  if (!$("music").checked) {
+async function refreshBackgroundPlayback() {
+  if (!backgroundMusicEnabled()) {
     music.pauseMusic();
     if (running && !segments.some(segment => segment.voice)) $("playbackSound").textContent = "배경음악을 껐어요.";
+    return;
   }
-  if (!running || !$("music").checked) return;
+  if (!running) return;
   try {
     await music.start();
     if (running && await playBackground(at(segments, elapsed).seg.chapter ?? 0) &&
@@ -1394,9 +1407,73 @@ $("music").onchange = async () => {
   } catch {
     reportPlaybackSound(audioStartMessage);
   }
+}
+
+function showBackgroundAudio(error = "") {
+  const status = $("backgroundAudioStatus");
+  status.textContent = error || (backgroundAudio ? (originalMusicSelected()
+    ? `${backgroundAudio.name} · 오리지널 체크를 해제하면 이 파일이 재생돼요.`
+    : `${backgroundAudio.name} · 재생과 영화 저장에 사용돼요.`) : "");
+  status.toggleAttribute("data-error", Boolean(error));
+}
+
+async function decodeBackgroundAudio(record) {
+  const buffer = await music.decode(await record.blob.arrayBuffer());
+  if (!Number.isFinite(buffer.duration) || buffer.duration <= 0) throw Error("배경음악 파일을 재생할 수 없어요.");
+  return {...record, buffer};
+}
+
+$("music").checked = $("music").defaultChecked;
+$("backgroundAudioFile").accept = BACKGROUND_AUDIO_ACCEPT;
+$("music").onchange = () => {
+  showBackgroundAudio();
+  void refreshBackgroundPlayback();
+};
+$("chooseBackgroundAudio").onclick = () => {
+  if (requireStudioLogin()) $("backgroundAudioFile").click();
+};
+$("backgroundAudioFile").onchange = async event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file || $("chooseBackgroundAudio").disabled || !requireStudioLogin()) return;
+  if (file.size > MAX_BACKGROUND_AUDIO_BYTES) {
+    showBackgroundAudio("20MB 이하의 배경음악 파일을 선택해 주세요.");
+    return;
+  }
+  if (!backgroundAudioFileType(file, file.name)) {
+    showBackgroundAudio("지원하는 오디오 파일을 선택해 주세요.");
+    return;
+  }
+  loadingBackgroundAudio = true;
+  syncProjectControls();
+  $("backgroundAudioStatus").removeAttribute("data-error");
+  $("backgroundAudioStatus").textContent = "배경음악 파일을 읽는 중이에요.";
+  const owner = motionOwner;
+  try {
+    const audio = await decodeBackgroundAudio({name:file.name, blob:file});
+    if (!studioRole || motionOwner !== owner) return;
+    backgroundAudio = audio;
+    backgroundAudioRevision++;
+    $("music").checked = false;
+    showBackgroundAudio();
+    void refreshBackgroundPlayback();
+  } catch {
+    showBackgroundAudio("이 파일을 재생할 수 없어요. MP3나 WAV 파일로 다시 시도해 주세요.");
+  } finally {
+    loadingBackgroundAudio = false;
+    syncProjectControls();
+  }
+};
+$("removeBackgroundAudio").onclick = () => {
+  if (!backgroundAudio) return;
+  backgroundAudio = undefined;
+  $("music").checked = true;
+  showBackgroundAudio();
+  syncProjectControls();
+  void refreshBackgroundPlayback();
 };
 $("downloadVideo").onclick = async () => {
-  if (exporting || loadingPhotos || !requireStudioLogin() || !await ensureBuilt()) return;
+  if (exporting || loadingPhotos || loadingBackgroundAudio || !requireStudioLogin() || !await ensureBuilt()) return;
   const exported = readEdits();
   const state = $("exportState");
   reset();
@@ -1406,11 +1483,11 @@ $("downloadVideo").onclick = async () => {
   state.textContent = "고화질 영상을 만드는 중이에요.";
   try {
     let compatible = false;
-    const result = await recordFilm(exportCanvas, segments, music, $("music").checked, (progress, fallback) => {
+    const result = await recordFilm(exportCanvas, segments, music, backgroundMusicEnabled(), (progress, fallback) => {
       compatible ||= !!fallback;
       const label = compatible ? "호환 방식으로 영상 저장 중" : "고화질 영상 저장 중";
       state.textContent = `${label} · ${Math.floor(progress * 100)}%`;
-    });
+    }, customBackgroundMusic());
     const title = ($("title").value || "우리의 시간").replace(/[\\/:*?"<>|]/g, "_");
     download(result.blob, `${title}.${result.extension}`);
     home.markSaved(exported);
@@ -1444,7 +1521,7 @@ function photosReady() {
 }
 
 $("downloadStory").onclick = () => {
-  if (!photos.length || building || exporting || openingStory || loadingPhotos || subtitleRequest || motionRequest || !requireStudioLogin()) return;
+  if (!photos.length || building || exporting || openingStory || loadingPhotos || loadingBackgroundAudio || subtitleRequest || motionRequest || !requireStudioLogin()) return;
   pause();
   const previewReady = hasCurrentPreview();
   try {
@@ -1489,10 +1566,10 @@ $("downloadStory").onclick = () => {
         : []
     };
     download(packScenario(scenario, rows.map(photo => photo.blob ?? null),
-      hasAudio ? audio : undefined, hasVideos ? videos : undefined), "memory-story.mfstory");
+      hasAudio ? audio : undefined, hasVideos ? videos : undefined, backgroundAudio), "memory-story.mfstory");
     home.markSaved();
     const missing = rows.filter(photo => !photo.img).length;
-    const media = [hasVideos && "생성 영상", hasAudio && "AI 목소리", icon && "AI 아이콘"].filter(Boolean).join(" · ");
+    const media = [hasVideos && "생성 영상", hasAudio && "AI 목소리", backgroundAudio && "배경음악", icon && "AI 아이콘"].filter(Boolean).join(" · ");
     storyFeedback(missing
       ? `원본이 연결되지 않은 사진 ${missing}장을 제외하고 시나리오를 저장했어요.`
       : media ? `${media}도 담은 시나리오 다운로드를 시작했어요.` : "편집용 시나리오 다운로드를 시작했어요.");
@@ -1575,7 +1652,7 @@ async function readSavedNarration(scenario, loaded) {
 }
 
 async function openScenario(file) {
-  if (!file || openingStory || building || exporting || loadingPhotos || motionRequest || !requireStudioLogin()) return;
+  if (!file || openingStory || building || exporting || loadingPhotos || loadingBackgroundAudio || motionRequest || !requireStudioLogin()) return;
   openingStory = true;
   syncProjectControls();
   storyFeedback("시나리오를 읽는 중이에요.");
@@ -1587,6 +1664,9 @@ async function openScenario(file) {
     loaded = await scenarioPhotos(scenario);
     const saved = await readSavedNarration(scenario, loaded);
     const restoredIcon = scenario.filmIcon ? await readFilmIcon(scenario.filmIcon).catch(() => undefined) : undefined;
+    const restoredMusic = scenario.backgroundAudio
+      ? await decodeBackgroundAudio(scenario.backgroundAudio).catch(() => undefined) : undefined;
+    const musicUnreadable = scenario.backgroundAudioUnreadable || Boolean(scenario.backgroundAudio && !restoredMusic);
     if (!studioRole || building || exporting) throw Error("현재 작업이 끝난 뒤 다시 불러와 주세요.");
     if (home.hasChanges() && !confirm("저장하지 않은 편집 내용을 불러온 시나리오로 바꿀까요?")) {
       storyFeedback("불러오기를 취소했어요.");
@@ -1608,6 +1688,9 @@ async function openScenario(file) {
     $("mode").value = scenario.mode;
     $("duration").value = String(scenario.duration);
     $("music").checked = scenario.music;
+    backgroundAudio = restoredMusic;
+    if (restoredMusic) backgroundAudioRevision++;
+    showBackgroundAudio(musicUnreadable ? "시나리오에 저장된 배경음악을 재생할 수 없어요." : "");
     $("voiceGender").value = scenario.voiceGender;
     $("aiCaptions").checked = scenario.aiCaptions;
     if (saved.prepared) {
@@ -1633,6 +1716,8 @@ async function openScenario(file) {
     let message = `${file.name} 불러오기 완료 · 사진 ${photos.length}장 · 자막 ${captionCount}개`;
     const videos = generatedMotionSummary(photos);
     if (videos.length) message += ` · ${videos.join(" · ")}`;
+    if (restoredMusic) message += " · 배경음악 포함";
+    if (musicUnreadable) message += " · 읽을 수 없는 배경음악 파일이 있어요.";
     if (currentFilmIcon()) message += " · AI 아이콘";
     if (scenario.videoUnreadable || photos.some(photo => photo.savedVideoUnreadable)) {
       message += " · 읽을 수 없는 영상이 있는 사진은 원본 사진으로 표시해요.";
@@ -1808,6 +1893,7 @@ function editorFields() {
   return [
     ...["title","occasion","voiceGender","mode","duration"].map(id => $(id).value),
     ...["music","aiCaptions"].map(id => $(id).checked),
+    backgroundAudio ? backgroundAudioRevision : null,
     chapters.names,
     hasIntro || tracks.some(Boolean) || voicedQuestions.length ? [hasIntro, tracks, voicedQuestions] : null,
     currentFilmIcon()?.dataUrl ?? null
@@ -1826,6 +1912,7 @@ const home = guardHome({
     if (exporting) return "홈으로 이동하면 영상 저장이 중단되고 저장하지 않은 내용이 사라져요.";
     if (building) return "홈으로 이동하면 영화 제작이 중단되고 저장하지 않은 내용이 사라져요.";
     if (loadingPhotos) return "아직 사진을 불러오는 중이에요. 이동하면 작업이 중단돼요.";
+    if (loadingBackgroundAudio) return "배경음악 파일을 읽는 중이에요. 이동하면 작업이 중단돼요.";
     return "";
   }
 });
@@ -1950,6 +2037,32 @@ async function mfFetch(p,options={}) {
   $("status").textContent="등록된 사진과 날짜, 자막을 확인한 후 스토리 영화를 만들어 주세요.";
   let pb=el("button","outline","20초 확인용 영상 저장");pb.id="downloadPreview";pb.type="button";$("downloadVideo").after(pb);
   syncProjectControls();
-  pb.onclick=async()=>{if(exporting||building)return;if(!await ensureBuilt())return;pause();exporting=true;syncProjectControls();try{let total=0;let excerpt=[];for(let s of segments){if(s.type==="quiz"||s.type==="answer"||total>=20)break;let seconds=Math.min(s.seconds,20-total);excerpt.push({...s,seconds});total+=seconds}const {blob,extension}=await recordFilm(exportCanvas,excerpt,music,$("music").checked,p=>$("exportState").textContent="확인용 영상 저장 "+Math.floor(p*100)+"%");download(blob,"preview-"+o.id+"."+extension);$("exportState").textContent="확인용 영상 저장 완료 ("+extension.toUpperCase()+")";}catch(e){$("exportState").textContent=e.message;}finally{exporting=false;syncProjectControls();reset()}};
+  pb.onclick = async () => {
+    if (exporting || building || loadingBackgroundAudio || !await ensureBuilt()) return;
+    pause();
+    exporting = true;
+    syncProjectControls();
+    try {
+      let total = 0;
+      const excerpt = [];
+      for (const segment of segments) {
+        if (segment.type === "quiz" || segment.type === "answer" || total >= 20) break;
+        const seconds = Math.min(segment.seconds, 20 - total);
+        excerpt.push({...segment, seconds});
+        total += seconds;
+      }
+      const {blob, extension} = await recordFilm(exportCanvas, excerpt, music, backgroundMusicEnabled(), progress => {
+        $("exportState").textContent = "확인용 영상 저장 " + Math.floor(progress * 100) + "%";
+      }, customBackgroundMusic());
+      download(blob, "preview-" + o.id + "." + extension);
+      $("exportState").textContent = "확인용 영상 저장 완료 (" + extension.toUpperCase() + ")";
+    } catch (error) {
+      $("exportState").textContent = error.message;
+    } finally {
+      exporting = false;
+      syncProjectControls();
+      reset();
+    }
+  };
  }catch(e){notice.textContent=e.message;}
 })();

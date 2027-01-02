@@ -17,6 +17,21 @@ export const MAX_SCENARIO_PHOTOS = 60;
 export const MAX_PHOTO_BYTES = 20 * 1024 * 1024;
 export const MAX_SCENARIO_CLIP_BYTES = 20 * 1024 * 1024;
 export const MAX_SCENARIO_VIDEO_BYTES = 512 * 1024 * 1024;
+export const MAX_BACKGROUND_AUDIO_BYTES = 20 * 1024 * 1024;
+const backgroundTypesByExtension = new Map([
+  ['mp3','audio/mpeg'], ['wav',wavType], ['m4a','audio/mp4'], ['mp4','audio/mp4'],
+  ['aac','audio/aac'], ['ogg','audio/ogg'], ['opus','audio/ogg'], ['flac','audio/flac'],
+  ['webm','audio/webm']
+]);
+const backgroundAudioTypes = new Set(backgroundTypesByExtension.values());
+const backgroundAudioAliases = new Map([
+  ['audio/mp3','audio/mpeg'], ['audio/x-mpeg','audio/mpeg'], ['audio/x-wav',wavType],
+  ['audio/wave',wavType], ['audio/vnd.wave',wavType], ['audio/m4a','audio/mp4'],
+  ['audio/x-m4a','audio/mp4'], ['audio/x-aac','audio/aac'], ['audio/aacp','audio/aac'],
+  ['application/ogg','audio/ogg'], ['audio/opus','audio/ogg'], ['audio/x-flac','audio/flac']
+]);
+export const BACKGROUND_AUDIO_ACCEPT = [...backgroundTypesByExtension.keys()].map(extension => `.${extension}`)
+  .concat([...backgroundAudioTypes]).join(',');
 const MAX_QUIZ_VOICES = MAX_SCENARIO_PHOTOS * MAX_PHOTO_QUESTIONS;
 const MAX_QUESTION_LENGTH = 90;
 const imageTypes = new Set(['image/jpeg','image/png','image/webp','image/gif','image/svg+xml']);
@@ -124,6 +139,29 @@ export function canUseScenarioVideo(file) {
   return file instanceof Blob && file.type === mp4Type && validVideoSize(file.size);
 }
 
+function validBackgroundAudioSize(size) {
+  return Number.isInteger(size) && size > 0 && size <= MAX_BACKGROUND_AUDIO_BYTES;
+}
+
+function backgroundAudioType(type, name) {
+  const extensionType = backgroundTypesByExtension.get(name.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase());
+  if (!type || type === 'application/octet-stream') return extensionType ?? '';
+  if ((type === 'video/webm' && extensionType === 'audio/webm') ||
+      (type === mp4Type && extensionType === 'audio/mp4')) return extensionType;
+  if (backgroundAudioTypes.has(type)) return type;
+  return backgroundAudioAliases.get(type) ?? '';
+}
+
+export function backgroundAudioFileType(file, name = file?.name) {
+  if (!(file instanceof Blob) || !validBackgroundAudioSize(file.size)) return '';
+  return backgroundAudioType(file.type.split(';', 1)[0].trim(), typeof name === 'string' ? name.trim() : '');
+}
+
+function backgroundAudioName(name) {
+  return (typeof name === 'string' ? name.split(/[\\/]/).pop() : '')
+    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').normalize('NFC').trim().slice(0, 200) || '배경음악';
+}
+
 export function matchPhotoNames(expected, originals) {
   const key = name => String(name ?? '').normalize('NFC').toLowerCase();
   const byName = new Map();
@@ -192,7 +230,7 @@ export function encodeNarrationWav(buffer) {
   return new Blob([wav], {type:wavType});
 }
 
-export function packScenario(scenario, images, audio, videos) {
+export function packScenario(scenario, images, audio, videos, backgroundAudio) {
   if (scenario.photos.length > MAX_SCENARIO_PHOTOS || scenario.photos.length !== images.length) {
     throw Error('시나리오 사진 목록을 확인해 주세요.');
   }
@@ -252,15 +290,25 @@ export function packScenario(scenario, images, audio, videos) {
     if (total > MAX_SCENARIO_VIDEO_BYTES) throw Error('시나리오에 저장할 영상 파일이 너무 커요.');
     if (total) videoEntries = {audioBytes:audioFiles.reduce((sum, clip) => sum + clip.size, 0), clips};
   }
+  let backgroundEntry;
+  if (backgroundAudio != null) {
+    const {name, blob} = backgroundAudio;
+    const type = backgroundAudioFileType(blob, name);
+    if (!type) throw Error('저장할 배경음악의 파일 형식이나 크기를 확인해 주세요.');
+    const offset = [...audioFiles, ...videoFiles].reduce((sum, asset) => sum + asset.size, 0);
+    backgroundEntry = {name:backgroundAudioName(name), type, offset, size:blob.size};
+  }
   const filmIcon = readFilmIcon(scenario.filmIcon, text(scenario.title,50));
   const manifest = new TextEncoder().encode(JSON.stringify({
-    ...scenario, filmIcon, images:entries, audio:audioEntries, videos:videoEntries
+    ...scenario, filmIcon, images:entries, audio:audioEntries, videos:videoEntries, backgroundAudio:backgroundEntry
   }));
   if (manifest.length > MAX_MANIFEST_BYTES) throw Error('시나리오 내용이 너무 길어요.');
   const header = new Uint8Array(HEADER_BYTES);
   header.set(new TextEncoder().encode(MAGIC));
   new DataView(header.buffer).setUint32(8, manifest.length, true);
-  return new Blob([header, manifest, ...images.filter(Boolean), ...audioFiles, ...videoFiles], { type:'application/octet-stream' });
+  const assets = [header, manifest, ...images.filter(Boolean), ...audioFiles, ...videoFiles];
+  if (backgroundEntry) assets.push(backgroundAudio.blob);
+  return new Blob(assets, { type:'application/octet-stream' });
 }
 
 function readMetadata(raw) {
@@ -415,7 +463,7 @@ async function readScenarioVideo(video) {
   }
 }
 
-async function readScenarioVideos(file, start, entries, emptyVideos) {
+async function readScenarioVideos(file, start, entries, emptyVideos, expectedEnd) {
   if (start === null || !Array.isArray(entries) || entries.length !== emptyVideos.length) {
     return {videos:emptyVideos, videoUnreadable:true};
   }
@@ -430,11 +478,19 @@ async function readScenarioVideos(file, start, entries, emptyVideos) {
     }
     videoUnreadable ||= offset !== end;
     end = offset + size;
-    return start + end <= file.size ? file.slice(start + offset, start + end, mp4Type) : null;
+    return start + end <= expectedEnd && start + end <= file.size
+      ? file.slice(start + offset, start + end, mp4Type) : null;
   });
   const videos = await Promise.all(clips.map(readScenarioVideo));
-  videoUnreadable ||= start + end !== file.size || entries.some((entry, index) => entry !== null && !videos[index]);
+  videoUnreadable ||= start + end !== expectedEnd || entries.some((entry, index) => entry !== null && !videos[index]);
   return {videos, videoUnreadable};
+}
+
+function readScenarioBackgroundAudio(file, start, entry) {
+  const {name, type, size} = entry ?? {};
+  if (start === null || !backgroundAudioTypes.has(type) || !validBackgroundAudioSize(size) ||
+      start + size !== file.size) return null;
+  return {name:backgroundAudioName(name), blob:file.slice(start, start + size, type)};
 }
 
 export async function readScenario(file) {
@@ -458,8 +514,12 @@ export async function readScenario(file) {
   const scenario = readMetadata(raw);
   const emptyAudio = {opening:null, photos:scenario.photos.map(() => null), quizzes:[]};
   const emptyVideos = {videos:scenario.photos.map(() => null), videoUnreadable:false};
+  const emptyBackground = {backgroundAudio:null, backgroundAudioUnreadable:false};
   if (!packed) {
-    return { ...scenario, images:scenario.photos.map(() => null), audio:emptyAudio, audioUnreadable:false, ...emptyVideos };
+    return {
+      ...scenario, images:scenario.photos.map(() => null), audio:emptyAudio, audioUnreadable:false,
+      ...emptyVideos, ...emptyBackground
+    };
   }
   if (!Array.isArray(raw.images) || raw.images.length !== scenario.photos.length) {
     throw Error('시나리오 파일의 사진 목록이 올바르지 않아요.');
@@ -475,16 +535,23 @@ export async function readScenario(file) {
     return image;
   });
   const hasVideos = raw.videos !== undefined;
-  if (raw.audio === undefined && !hasVideos && position !== file.size) {
+  const hasBackground = raw.backgroundAudio !== undefined;
+  if (raw.audio === undefined && !hasVideos && !hasBackground && position !== file.size) {
     throw Error('시나리오 파일의 크기가 사진 정보와 맞지 않아요.');
   }
+  const offset = raw.backgroundAudio?.offset;
+  const backgroundStart = Number.isSafeInteger(offset) && offset >= 0 &&
+    offset <= MAX_SCENARIO_AUDIO_BYTES + MAX_SCENARIO_VIDEO_BYTES &&
+    (hasVideos || raw.audio !== undefined || offset === 0) ? position + offset : null;
+  const mediaEnd = backgroundStart ?? file.size;
   const audioBytes = raw.videos?.audioBytes;
   const videoStart = Number.isInteger(audioBytes) && audioBytes >= 0 && audioBytes <= MAX_SCENARIO_AUDIO_BYTES &&
     (raw.audio !== undefined || audioBytes === 0) ? position + audioBytes : null;
   const [audio, video] = await Promise.all([
     raw.audio === undefined ? {audio:emptyAudio, audioUnreadable:false} :
-      readScenarioAudio(file, position, raw.audio, emptyAudio, hasVideos ? videoStart : file.size),
-    hasVideos ? readScenarioVideos(file, videoStart, raw.videos?.clips, emptyVideos.videos) : emptyVideos
+      readScenarioAudio(file, position, raw.audio, emptyAudio, hasVideos ? videoStart : mediaEnd),
+    hasVideos ? readScenarioVideos(file, videoStart, raw.videos?.clips, emptyVideos.videos, mediaEnd) : emptyVideos
   ]);
-  return { ...scenario, images, ...audio, ...video };
+  const backgroundAudio = hasBackground ? readScenarioBackgroundAudio(file, backgroundStart, raw.backgroundAudio) : null;
+  return { ...scenario, images, ...audio, ...video, backgroundAudio, backgroundAudioUnreadable:hasBackground && !backgroundAudio };
 }

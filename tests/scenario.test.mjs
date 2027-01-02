@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeNarrationWav, extractMotionPhoto, matchPhotoNames, packScenario, readScenario } from '../studio/scenario.js';
+import {
+  backgroundAudioFileType, encodeNarrationWav, extractMotionPhoto, matchPhotoNames, packScenario, readScenario
+} from '../studio/scenario.js';
 
 const story = {
   title:'우리의 영화',
@@ -33,6 +35,8 @@ test('편집용 시나리오에서 원본 사진과 자막, 장, 퀴즈를 다�
   assert.equal(restored.audioUnreadable, false);
   assert.deepEqual(restored.videos, [null,null]);
   assert.equal(restored.videoUnreadable, false);
+  assert.equal(restored.music, true);
+  assert.equal(restored.backgroundAudio, null);
   await assert.rejects(readScenario(archive.slice(0,archive.size-1)), /사진을 읽을 수 없어요/);
 });
 
@@ -166,6 +170,40 @@ function motionClip(payloadSize) {
     box('moov', Buffer.from([2]))
   ]);
 }
+
+test('사용자 배경음악을 사진, 음성, 영상과 함께 저장하고 분리해서 불러온다', async () => {
+  const image = new Blob(['photo'], {type:'image/png'});
+  const voice = narration([0.25,0,-0.25]);
+  const video = new Blob([motionClip(26)], {type:'video/mp4'});
+  const backgroundAudio = {name:'C:\\fakepath\\추억.wav', blob:narration([0.5,-0.5])};
+  const file = packScenario({...story, music:false}, [image,null], {opening:voice,photos:[null,null]}, [video,null], backgroundAudio);
+  const restored = await readScenario(file);
+  assert.equal(restored.music, false);
+  assert.equal(restored.backgroundAudioUnreadable, false);
+  assert.equal(restored.backgroundAudio.name, '추억.wav');
+  assert.equal(restored.backgroundAudio.blob.type, 'audio/wav');
+  assert.deepEqual(await restored.backgroundAudio.blob.arrayBuffer(), await backgroundAudio.blob.arrayBuffer());
+  assert.equal(await restored.images[0].text(), 'photo');
+  assert.deepEqual(await restored.audio.opening.arrayBuffer(), await voice.arrayBuffer());
+  assert.deepEqual(await restored.videos[0].arrayBuffer(), await video.arrayBuffer());
+
+  const truncated = await readScenario(file.slice(0, file.size - 1));
+  assert.equal(truncated.backgroundAudio, null);
+  assert.equal(truncated.backgroundAudioUnreadable, true);
+  assert.equal(truncated.audioUnreadable, false);
+  assert.equal(truncated.videoUnreadable, false);
+  assert.deepEqual(await truncated.audio.opening.arrayBuffer(), await voice.arrayBuffer());
+  assert.deepEqual(await truncated.videos[0].arrayBuffer(), await video.arrayBuffer());
+});
+
+test('배경음악에 사용할 브라우저별 파일 형식을 해석한다', () => {
+  assert.equal(backgroundAudioFileType(new Blob(['data']), 'TRACK.MP3'), 'audio/mpeg');
+  assert.equal(backgroundAudioFileType(new Blob(['data'], {type:'audio/x-m4a'}), 'track.m4a'), 'audio/mp4');
+  assert.equal(backgroundAudioFileType(new Blob(['data'], {type:'video/webm'}), 'track.webm'), 'audio/webm');
+  assert.equal(backgroundAudioFileType(new Blob(['data'], {type:'application/octet-stream'}), 'track.opus'), 'audio/ogg');
+  assert.equal(backgroundAudioFileType(new Blob(['data'], {type:'text/html'}), 'track.mp3'), '');
+  assert.equal(backgroundAudioFileType(new Blob([], {type:'audio/wav'}), 'empty.wav'), '');
+});
 
 test('생성 영상과 퀴즈 음성을 사진 순서대로 함께 저장한다', async () => {
   const image = new Blob(['photo'], {type:'image/png'});
