@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["icn1"],
+  "builds": [
+    {
+      "src": "vercel-handler.mjs",
+      "use": "@vercel/node",
+      "config": {
+        "includeFiles": ["portal/**", "studio/**"],
+        "maxDuration": 120
+      }
+    }
+  ],
+  "routes": [{"src": "/.*", "dest": "/vercel-handler.mjs"}]
+}

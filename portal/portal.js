@@ -2,11 +2,13 @@ import { initAccount } from './account.js';
 import { initAccountHeader } from './account-header.js?v=1.9';
 import { photoQuestions } from './photo-quizzes.js';
 import { mountQuizEditor, readQuizEditor } from './quiz-editor.js';
+import { uploadOrderMedia } from './vercel-media.js';
 const $=id=>document.getElementById(id),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const labels={intake:'자료 접수 중',submitted:'제작 대기',preview_ready:'미리보기 확인',revision_requested:'수정 요청',approved:'고객 확인 완료',delivered:'최종 영상 전달',revoked:'접수 종료'};
 const occasions=['결혼기념일','결혼식','환갑','칠순','팔순','생일','졸업','퇴직','가족 행사','친구 기념일','기타'];
 const base=new URL('./',location.href).pathname.replace(/\/$/,''),url=p=>base+p;
 let role=null,order=null,selected=null,busy=false,adminOrders=[];
+let directUploads=false;
 function hasUnsavedFields(root) {
   if (root.querySelector('[data-quiz-edited]')) return true;
   return Array.from(root.querySelectorAll('input,textarea,select')).some(field => {
@@ -90,6 +92,7 @@ async function enterWork(profile) {
     location.replace(url('/studio/#studio'));
     return;
   }
+  directUploads = profile.directUploads === true;
   replaceView('work');
   show(profile.role);
   try { await refresh() } catch (error) { status(error.message,true) }
@@ -159,7 +162,7 @@ async function save(){sync();order=await req('/api/customer/order',{method:'POST
 function renderCustomer(){const o=order,e=o.event||{},edit=o.status==='intake';$('customer').innerHTML='<div class="card customer-top"><p class="eyebrow">OUR MEMORY FILM</p><div class="row spread"><h1>'+esc(e.title||'소중한 추억을 모아주세요.')+'</h1><span class="pill">'+labels[o.status]+'</span></div><p>사진 최대 '+o.maxPhotos+'장 · 약 '+o.duration+'분 영화</p><div class="steps"><span class="step '+(edit?'active':'')+'">01 자료 접수</span><span class="step '+(o.status==='submitted'?'active':'')+'">02 제작</span><span class="step '+(['preview_ready','revision_requested','approved'].includes(o.status)?'active':'')+'">03 미리보기 확인</span><span class="step '+(o.status==='delivered'?'active':'')+'">04 영화 전달</span></div></div>';
 if(edit){$('customer').insertAdjacentHTML('beforeend','<div class="card"><p class="eyebrow">01 · STORY</p><h2>어떤 날을 기억할까요?</h2><div class="grid"><label class="wide">영화 제목<input id="fTitle" value="'+esc(e.title)+'" maxlength="50" placeholder="우리의 37년, 함께한 시간"></label><label>기념일<select id="fOccasion"><option value="">선택해 주세요</option>'+occasions.map(x=>'<option '+(x===e.occasion?'selected':'')+'>'+esc(x)+'</option>').join('')+'</select></label><label>기념일 날짜<input id="fDate" type="date" value="'+esc(e.date)+'"></label><label>완성 영상 필요일<input id="fDue" type="date" value="'+esc(e.due)+'"></label><label>내레이션<select id="fVoice"><option value="female" '+(e.voice==='female'?'selected':'')+'>여성 · 따뜻한 목소리</option><option value="male" '+(e.voice==='male'?'selected':'')+'>남성 · 깊이 있는 목소리</option><option value="none" '+(e.voice==='none'?'selected':'')+'>자막만</option></select></label><label class="wide">소중한 사연<textarea id="fStory" rows="4" maxlength="3000" placeholder="가족의 추억, 꼭 전하고 싶은 말">'+esc(e.story)+'</textarea></label><label class="wide"><input id="fQuiz" type="checkbox" '+(e.quiz?'checked':'')+'> 영화가 끝난 뒤 기억 퀴즈를 넣어 주세요.</label></div></div><div class="card"><div class="row spread"><div><p class="eyebrow">02 · PHOTOS</p><h2>사진과 추억</h2></div><span class="pill">'+o.photos.length+' / '+o.maxPhotos+'장</span></div><p class="muted">JPG, PNG, WebP · 1장 10MB 이하. 사진 순서와 날짜·사연을 입력할 수 있어요.</p><label class="button secondary">+ 사진 선택<input type="file" hidden id="upload" accept="image/jpeg,image/png,image/webp" multiple></label><div id="photos" style="margin-top:16px">'+o.photos.map((p,i)=>photoCard(o,p,i,true)).join('')+'</div></div><div class="card"><h2>접수 동의</h2><label><input id="fConsent" type="checkbox" '+(e.consent?'checked':'')+'> 사진의 이용 권한이 있고, 주문 제작 및 검수를 위해 개인정보와 사진을 처리하는 데 동의합니다.</label><label><input id="fAI" type="checkbox" '+(e.aiConsent?'checked':'')+'> 입력한 사연·날짜·자막 텍스트를 AI 스토리 및 내레이션 생성에 사용하는 데 동의합니다. 사진 자체는 AI 서비스로 전송하지 않습니다. (선택)</label><p class="muted">접수 완료 후에는 관리자와 협의해 수정할 수 있습니다. 주문 결제와 거래확정은 이용 중인 판매 플랫폼에서 진행해 주세요.</p><div class="row"><button id="save" class="subtle">임시 저장</button><button id="submit" class="primary">접수 완료</button></div></div>');
 mountPhotoQuizzes();
-$('upload').onchange=e=>task(async()=>{await save();let files=[...e.target.files];let remaining=order.maxPhotos-order.photos.length;for(let [i,f] of files.slice(0,remaining).entries()){status('사진 업로드 중 '+(i+1)+'/'+Math.min(files.length,remaining));order=await req('/api/customer/upload',{method:'POST',headers:{'Content-Type':f.type,'X-File-Name':encodeURIComponent(f.name)},body:f});renderCustomer()}status('사진 업로드 완료'+(files.length>remaining?' · 한도를 초과한 사진은 제외':'')+'.')});
+$('upload').onchange=e=>task(async()=>{await save();let files=[...e.target.files];let remaining=order.maxPhotos-order.photos.length;for(let [i,f] of files.slice(0,remaining).entries()){status('사진 업로드 중 '+(i+1)+'/'+Math.min(files.length,remaining));order=await uploadOrderMedia(req,'/api/customer/upload',f,{direct:directUploads});renderCustomer()}status('사진 업로드 완료'+(files.length>remaining?' · 한도를 초과한 사진은 제외':'')+'.')});
 $('save').onclick=()=>task(async()=>{await save();renderCustomer();status('임시 저장했습니다.')});
 $('submit').onclick=()=>task(async()=>{await save();order=await req('/api/customer/submit',{method:'POST',json:{}});renderCustomer();status('접수 완료! 제작 진행을 안내드리겠습니다.')});
 document.querySelectorAll('[data-move]').forEach(b=>b.onclick=()=>task(async()=>{sync();let i=+b.dataset.index,j=i+ +b.dataset.move;[order.photos[i],order.photos[j]]=[order.photos[j],order.photos[i]];order=await req("/api/customer/order",{method:"POST",json:{event:order.event,photos:order.photos}});renderCustomer()}));
@@ -182,7 +185,7 @@ if ($('assign')) $('assign').onclick = () => task(async () => {
   status('기존 자료를 고객 계정에 연결했습니다.');
 });
 if($('revoke'))$('revoke').onclick=()=>task(async()=>{if(!confirm('이 고객의 접수와 미리보기 접근 권한을 종료할까요?'))return;await req('/api/admin/orders/'+id+'/revoke',{method:'POST',json:{}});await refresh();status('고객 접근 권한을 종료했습니다.')});
-for(let [action,key] of [['preview','sendPreview'],['final','sendFinal']])if($(key))$(key).onclick=()=>task(async()=>{let f=$(action+'File').files[0];if(!f)throw Error('MP4 파일을 선택해 주세요.');if(!confirm(action==='preview'?'15~30초 일부 영상인지 검수하셨습니까?':'최종 승인 및 전달 권한을 확인하셨습니까?'))return;status('영상 업로드 중...');await req('/api/admin/orders/'+id+'/'+action,{method:'POST',headers:{'Content-Type':'video/mp4'},body:f});await refresh();status('등록 완료.')})}
+for(let [action,key] of [['preview','sendPreview'],['final','sendFinal']])if($(key))$(key).onclick=()=>task(async()=>{let f=$(action+'File').files[0];if(!f)throw Error('MP4 파일을 선택해 주세요.');if(!confirm(action==='preview'?'15~30초 일부 영상인지 검수하셨습니까?':'최종 승인 및 전달 권한을 확인하셨습니까?'))return;status('영상 업로드 중...');await uploadOrderMedia(req,'/api/admin/orders/'+id+'/'+action,f,{direct:directUploads,type:'video/mp4'});await refresh();status('등록 완료.')})}
 async function refresh() {
   if (role === 'customer') {
     order = await req('/api/customer/order');

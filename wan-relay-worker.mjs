@@ -6,6 +6,7 @@ const PROBE_MS = 20_000;
 const HEARTBEAT_MS = 10_000;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_JOB_BYTES = 4 * Math.ceil(MAX_IMAGE_BYTES / 3) + 1024;
+const MAX_VIDEO_CHUNK_BYTES = 3 * 1024 * 1024;
 const UUID = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i;
 
 function relayEndpoint(value) {
@@ -31,6 +32,10 @@ async function readJob(response) {
   }
   const job = JSON.parse(Buffer.concat(chunks, length).toString('utf8'));
   if (!job || !UUID.test(job.jobId) || !UUID.test(job.lease)) throw new Error('Invalid relay job');
+  if (job.videoChunkBytes !== undefined && (!Number.isSafeInteger(job.videoChunkBytes) ||
+      job.videoChunkBytes < 64 * 1024 || job.videoChunkBytes > MAX_VIDEO_CHUNK_BYTES)) {
+    throw new Error('Invalid relay video chunk size');
+  }
   return job;
 }
 
@@ -57,10 +62,14 @@ async function run(endpoint, token) {
   const shutdown = new AbortController();
   for (const event of ['SIGINT', 'SIGTERM']) process.once(event, () => shutdown.abort());
 
-  async function post(path, {body, type, lease, timeout = 15_000} = {}) {
+  async function post(path, {body, type, lease, part, timeout = 15_000} = {}) {
     const headers = {Authorization:`Bearer ${token}`};
     if (type) headers['Content-Type'] = type;
     if (lease) headers['X-MF-Lease'] = lease;
+    if (part) {
+      headers['X-MF-Video-Offset'] = String(part.offset);
+      headers['X-MF-Video-Length'] = String(part.total);
+    }
     return fetch(endpoint + path, {
       method:'POST', headers, body, redirect:'error', signal:AbortSignal.timeout(timeout)
     });
@@ -84,9 +93,7 @@ async function run(endpoint, token) {
     }
   }
 
-  async function report(job, state, video) {
-    const action = video ? 'video' : 'failure';
-    const options = video ? {body:video, type:'video/mp4', timeout:120_000} : undefined;
+  async function report(job, state, action, options) {
     for (let attempt = 0; attempt < 3 && state.active; attempt++) {
       const status = await postJob(job, action, options).catch(() => 0);
       if (status === 204) return true;
@@ -94,6 +101,21 @@ async function run(endpoint, token) {
       if (attempt < 2) await delay(2000 * (attempt + 1));
     }
     return false;
+  }
+
+  async function sendResult(job, state, video) {
+    if (!video) return report(job, state, 'failure');
+    const options = {type:'video/mp4', timeout:120_000};
+    if (job.videoChunkBytes === undefined) return report(job, state, 'video', {...options, body:video});
+
+    for (let offset = 0; offset < video.length; offset += job.videoChunkBytes) {
+      const sent = await report(job, state, 'video', {
+        ...options, body:video.subarray(offset, offset + job.videoChunkBytes),
+        part:{offset, total:video.length}
+      });
+      if (!sent) return false;
+    }
+    return true;
   }
 
   async function processJob(job) {
@@ -108,7 +130,7 @@ async function run(endpoint, token) {
       } catch {
         console.warn('Wan generation failed.');
       }
-      if (!await report(job, lease, video)) console.warn('Wan result could not be delivered.');
+      if (!await sendResult(job, lease, video)) console.warn('Wan result could not be delivered.');
       else if (video) console.log('Wan video delivered to the app.');
     } finally {
       stopHeartbeat.abort();

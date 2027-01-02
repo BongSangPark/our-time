@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { DATA } from './config.mjs';
 import { validNewPassword, passwordLengthMessage, maxPasswordLength } from './portal/password-policy.js';
+import { databaseAccounts } from './api/vercel-accounts.mjs';
 
 const folder = path.join(DATA, 'accounts');
 const scrypt = promisify(crypto.scrypt);
@@ -16,6 +17,7 @@ const dummySalt = crypto.randomBytes(16).toString('hex');
 const invalidLogin = '아이디 또는 비밀번호가 올바르지 않아요.';
 const expired = '재설정 링크가 만료되었거나 올바르지 않아요. 다시 요청해 주세요.';
 const duplicate = '이미 사용 중인 아이디 또는 이메일이에요.';
+const resetDeliveryFailed = '비밀번호 재설정 메일 전송 실패. SMTP 설정을 확인하세요.';
 
 function reject(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -34,6 +36,7 @@ async function passwordRecord(password) {
 
 async function readAccount(username) {
   if (!validName(username)) return null;
+  if (databaseAccounts) return databaseAccounts.read(username);
   try {
     return JSON.parse(await fs.readFile(accountPath(username), 'utf8'));
   } catch (error) {
@@ -56,6 +59,7 @@ function profile(record) {
 }
 
 async function hasAccountConflict({username, email}, exceptUsername) {
+  if (databaseAccounts) return databaseAccounts.hasConflict({username, email}, exceptUsername);
   for (const filename of await fs.readdir(folder)) {
     if (!/^[a-f0-9]{64}\.json$/.test(filename)) continue;
     const record = JSON.parse(await fs.readFile(path.join(folder, filename), 'utf8'));
@@ -88,12 +92,33 @@ export async function register(input, isLocalAdmin = false) {
   const username = isLocalAdmin ? 'admin' : normalize(input.username);
   if (!validName(username)) reject(400, '아이디는 한글, 영문, 숫자로 시작하는 3~30자로 입력해 주세요. 점, 밑줄, 하이픈도 사용할 수 있어요.');
   const email = readEmail(input.email);
-  await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+  if (!databaseAccounts) await fs.mkdir(folder, { recursive: true, mode: 0o700 });
   if ((!isLocalAdmin && username === 'admin') || await hasAccountConflict({username, email})) reject(409, duplicate);
   const role = isLocalAdmin ? 'admin' : 'customer';
   const record = { username, email, role, ...await passwordRecord(input.password) };
-  await fs.writeFile(accountPath(username), JSON.stringify(record), { flag: 'wx', mode: 0o600 });
+  if (databaseAccounts) {
+    if (!await databaseAccounts.create(record)) reject(409, duplicate);
+  } else {
+    await fs.writeFile(accountPath(username), JSON.stringify(record), { flag: 'wx', mode: 0o600 });
+  }
   return profile(record);
+}
+
+export async function importAccount(record) {
+  if (!databaseAccounts) throw new Error('MF_DATABASE_URL is required to import accounts.');
+  const { username, role, salt, passwordHash } = record ?? {};
+  const email = readEmail(record?.email);
+  if (typeof username !== 'string' || !validName(username) ||
+      role !== (username === 'admin' ? 'admin' : 'customer') ||
+      typeof salt !== 'string' || !/^[a-f0-9]{32}$/.test(salt) ||
+      typeof passwordHash !== 'string' || !/^[a-f0-9]{128}$/.test(passwordHash)) {
+    reject(400, 'The exported account record is invalid.');
+  }
+  const account = {username, email, role, salt, passwordHash};
+  if (await databaseAccounts.create(account)) return profile(account);
+  const existing = await databaseAccounts.read(username);
+  if (!existing || !Object.keys(account).every(key => account[key] === existing[key])) reject(409, duplicate);
+  return profile(existing);
 }
 
 export async function authenticate(input) {
@@ -137,8 +162,16 @@ export async function updateAccount(username, input) {
   const updated = {...record};
   if (emailChanged) updated.email = email;
   if (passwordChanged) Object.assign(updated, await passwordRecord(newPassword));
-  await replaceAccount(updated);
-  resetTokens.delete(username);
+  if (databaseAccounts) {
+    const replaced = await databaseAccounts.replace(record, updated).catch(error => {
+      if (error.code === '23505') reject(409, '이미 사용 중인 이메일이에요.');
+      throw error;
+    });
+    if (!replaced) reject(409, '회원정보가 변경되었어요. 다시 로그인한 뒤 시도해 주세요.');
+  } else {
+    await replaceAccount(updated);
+    resetTokens.delete(username);
+  }
   return { user:profile(updated), changed:true };
 }
 
@@ -147,11 +180,21 @@ export async function requestReset(input, send) {
   if (!record?.email || record.email !== normalize(input.email)) return;
   const token = crypto.randomBytes(32).toString('base64url');
   const entry = { hash: digest(token), expires: Date.now() + 15 * 60_000 };
+  if (databaseAccounts) {
+    if (!await databaseAccounts.issueReset(record, entry)) return;
+    try {
+      await send(record.email, token);
+    } catch {
+      console.error(resetDeliveryFailed);
+      await databaseAccounts.discardReset(record.username, entry.hash);
+    }
+    return;
+  }
   resetTokens.set(record.username, entry);
   // SMTP latency and delivery errors must not disclose whether an account exists.
   send(record.email, token).catch(() => {
     if (resetTokens.get(record.username) === entry) resetTokens.delete(record.username);
-    console.error('비밀번호 재설정 메일 전송 실패. SMTP 설정을 확인하세요.');
+    console.error(resetDeliveryFailed);
   });
 }
 
@@ -159,6 +202,12 @@ export async function resetPassword(input) {
   const token = input.token;
   if (typeof token !== 'string' || !/^[\w-]{43}$/.test(token)) reject(400, expired);
   const hash = digest(token);
+  if (databaseAccounts) {
+    const username = await databaseAccounts.findReset(hash);
+    if (!username) reject(400, expired);
+    if (!await databaseAccounts.consumeReset(username, hash, await passwordRecord(input.password))) reject(400, expired);
+    return username;
+  }
   const match = [...resetTokens].find(([, entry]) => entry.hash === hash);
   if (!match || match[1].expires <= Date.now()) reject(400, expired);
   const [username] = match;
