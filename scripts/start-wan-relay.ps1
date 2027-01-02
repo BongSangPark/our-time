@@ -8,7 +8,11 @@ $videoRoot = Join-Path $env:LOCALAPPDATA 'OurTimeVideo'
 $worker = Join-Path (Split-Path -Parent $PSScriptRoot) 'wan-relay-worker.mjs'
 $tokenPath = Join-Path $videoRoot 'relay-token.dpapi'
 $comfy = Join-Path $videoRoot 'ComfyUI'
-$python = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\python.exe'
+$basePython = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\python.exe'
+$python = Join-Path $videoRoot 'venv\Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+    $python = $basePython
+}
 $node = (Get-Command node.exe).Source
 
 $token = Get-Content -LiteralPath $tokenPath | ConvertTo-SecureString
@@ -21,7 +25,7 @@ function Start-ComfyIfNeeded {
     $listener = Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -LocalPort 8197 -ErrorAction SilentlyContinue
     if ($listener) { return }
     $booting = Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" |
-        Where-Object { $_.ExecutablePath -eq $python -and $_.CommandLine -match 'main\.py.*--listen\s+127\.0\.0\.1\s+--port\s+8197(?:\s|$)' }
+        Where-Object { $_.ExecutablePath -in @($python, $basePython) -and $_.CommandLine -match 'main\.py.*--listen\s+127\.0\.0\.1\s+--port\s+8197(?:\s|$)' }
     if ($booting) { return }
     $inputDir = Join-Path $videoRoot 'input'
     $comfyArgs = "main.py --listen 127.0.0.1 --port 8197 --input-directory `"$inputDir`" --output-directory `"$env:WAN_LOCAL_OUTPUT_DIR`" --disable-auto-launch --lowvram"

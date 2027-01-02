@@ -100,7 +100,7 @@ const studioURL = '/studio/?order=0123456789abcdef01234567';
 const studio = await admin(studioURL);
 assert.equal(studio.status,200);
 assert.match(studio.body.toString(), /id="chapterDialog"/);
-assert.match(studio.body.toString(), /app\.js\?v=1\.51/);
+assert.match(studio.body.toString(), /app\.js\?v=1\.52/);
 assert.match(studio.body.toString(), /최대 30장/);
 assert.match(studio.body.toString(), /<dialog id="photoLimitDialog"/);
 assert.match(studio.body.toString(), /id="accountTrigger"[^>]*>회원정보/);

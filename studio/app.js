@@ -426,12 +426,12 @@ $("motionGenerate").onclick = async () => {
   $("motionMessage").textContent = `정지 사진 ${count}장을 한 장씩 ${wan ? "약 3초" : "4초"} 영상으로 만들어요. 생성한 영상은 현재 영화에 들어가요.`;
   let description = "영상 생성에 필요한 정지 사진을 PixVerse에 전송해요. 생성에는 PixVerse API 크레딧이 사용돼요.";
   if (wan) {
-    const processing = remote ? "영상 생성용 사진 사본을 AWS를 거쳐 연결된 PC로 보내요."
+    const processing = remote ? "영상 생성용 사진 사본을 서비스 서버를 거쳐 연결된 PC로 보내요."
       : "앱 서버에 설치된 Wan 2.2로 사진을 처리해요.";
     description = `${processing} 사진 한 장에 몇 분 걸릴 수 있어요.`;
   }
   $("motionDescription").textContent = description;
-  $("motionConsentText").textContent = remote ? "사진을 AWS를 거쳐 연결된 PC로 보내는 데 동의해요."
+  $("motionConsentText").textContent = remote ? "사진을 서비스 서버를 거쳐 연결된 PC로 보내는 데 동의해요."
     : "사진을 PixVerse에 전송하는 데 동의해요.";
   $("motionConsentRow").hidden = !needsConsent;
   $("motionConsent").checked = false;
