@@ -2,6 +2,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {createLocalWanClient} from './api/local-wan.mjs';
 
 const POLL_MS = 5000;
+const MAX_POLL_MS = 30_000;
 const PROBE_MS = 20_000;
 const HEARTBEAT_MS = 10_000;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -140,6 +141,7 @@ async function run(endpoint, token) {
 
   let ready = false, nextProbe = 0, connection;
   while (!shutdown.signal.aborted) {
+    let pollMs = POLL_MS;
     if (Date.now() >= nextProbe) {
       ready = await wan.available();
       nextProbe = Date.now() + PROBE_MS;
@@ -159,11 +161,15 @@ async function run(endpoint, token) {
       if (connection !== status) console.log(`Wan relay connected. ${status}`);
       connection = status;
       if (response.status === 200) await processJob(await readJob(response));
+      else {
+        const retrySeconds = response.headers.get('Retry-After');
+        if (/^\d+$/.test(retrySeconds ?? '')) pollMs = Math.max(POLL_MS, Math.min(MAX_POLL_MS, Number(retrySeconds) * 1000));
+      }
     } catch {
       if (connection !== 'disconnected') console.warn('Wan relay is unreachable. Retrying.');
       connection = 'disconnected';
     }
-    await delay(POLL_MS, undefined, {signal:shutdown.signal}).catch(() => {});
+    await delay(pollMs, undefined, {signal:shutdown.signal}).catch(() => {});
   }
 }
 

@@ -22,7 +22,7 @@ import {createVercelWan, WAN_VERCEL_CHUNK_BYTES} from './api/vercel-wan.mjs';
 import {beginOrderMedia, commitOrderMedia, inspectOrderMedia, removeOrderMedia, serveOrderMedia} from './api/vercel-media.mjs';
 import {afterCommit, database, query, withDatabaseLock} from './postgres.mjs';
 import {prepareAccountTables} from './api/vercel-accounts.mjs';
-import {waitUntil} from '@vercel/functions';
+import {getCache, waitUntil} from '@vercel/functions';
 import {
   clearRequestCount, countRequest, deleteSession, getSession, prepareRuntimeState,
   purgeRuntimeState, revokeSessions, saveSession, selectSessionOrder
@@ -46,7 +46,10 @@ const wanClient = wanOrigin ? createLocalWanClient({
   origin:wanOrigin, workDir:process.env.WAN_LOCAL_DIR, outputDir:process.env.WAN_LOCAL_OUTPUT_DIR
 }) : null;
 const durableWan = !wanClient && database && process.env.WAN_RELAY_TOKEN
-  ? createVercelWan({pool:database, token:process.env.WAN_RELAY_TOKEN})
+  ? createVercelWan({
+      pool:database, token:process.env.WAN_RELAY_TOKEN,
+      cache:hosted && process.env.VERCEL_REGION ? getCache({namespace:'our-time-wan'}) : undefined
+    })
   : null;
 const wanRelay = durableWan || (!wanClient && !hosted && process.env.WAN_RELAY_TOKEN ? createWanRelay({
   token:process.env.WAN_RELAY_TOKEN, resultDir:path.join(DATA, 'wan-relay')
@@ -118,7 +121,9 @@ async function wanWorkerRequest(req, res, route) {
   function empty() { headers(res); res.writeHead(204); return res.end(); }
   if (route === '/studio/api/wan-worker/claim') {
     const claim = await wanRelay.claim(await json(req));
-    return claim ? out(res, 200, claim) : empty();
+    if (claim) return out(res,200,claim);
+    if (hosted) res.setHeader('Retry-After', '15');
+    return empty();
   }
   const job = route.match(/^\/studio\/api\/wan-worker\/([a-f0-9-]+)\/(heartbeat|video|failure)$/);
   if (!job || !motionJobId.test(job[1])) fail(404, 'Not found');
@@ -372,8 +377,8 @@ export async function handler(req,res){try{
 let u=new URL(req.url,'http://localhost'),p=u.pathname;if(BASE && p===BASE && req.method==='GET'){res.writeHead(302,{Location:BASE+'/'});return res.end()}if(BASE){if(!p.startsWith(BASE+'/')&&p!==BASE)fail(404,'Not found');p=p.slice(BASE.length)||'/'}
 const apiRequest = p.startsWith('/api/') || p.startsWith('/studio/api/');
 if (apiRequest && hosted && !database) fail(503, '서비스 저장소를 설정하는 중이에요.');
-if (apiRequest && database) await prepareRuntimeState();
 if (p.startsWith('/studio/api/wan-worker/')) return await wanWorkerRequest(req, res, p);
+if (apiRequest && database) await prepareRuntimeState();
 if(!['GET','HEAD'].includes(req.method))enforceMutation(req);
 if (req.method === 'POST' && ['/api/me','/api/register','/api/login','/api/forgot-password','/api/reset-password'].includes(p)) {
   return await accountRequest(req,res,p);

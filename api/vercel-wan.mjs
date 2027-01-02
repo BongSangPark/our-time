@@ -9,6 +9,13 @@ const RESULT_TTL = 15 * 60_000;
 const WORKER_TIMEOUT = 45_000;
 const CLAIM_TIMEOUT = 60_000;
 const RENDER_TIMEOUT = 16 * 60_000;
+const READY_TTL_S = 60;
+const READY_REFRESH_MS = 25_000;
+const PENDING_TTL_S = 75;
+const CLEANUP_HINT_TTL_S = 7 * 24 * 60 * 60;
+const READY_HINT = 'wan-worker-ready';
+const PENDING_HINT = 'wan-job-pending';
+const CLEANUP_HINT = 'wan-job-cleanup';
 const TOKEN_FORMAT = /^[A-Za-z0-9_-]{32,128}$/;
 const UUID = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i;
 const DISCONNECTED = 'Wan을 실행하는 PC와 연결이 끊겼어요. 연결을 확인한 뒤 다시 시도해 주세요.';
@@ -97,7 +104,7 @@ async function expire(client, now) {
   `, [now, now + RESULT_TTL, TIMED_OUT, DISCONNECTED]);
 }
 
-export function createVercelWan({pool, token, clock = Date.now}) {
+export function createVercelWan({pool, token, cache, clock = Date.now}) {
   if (!TOKEN_FORMAT.test(token ?? '')) throw new Error('WAN_RELAY_TOKEN must be a strong URL-safe token');
   const tokenHash = createHash('sha256').update(token).digest();
   let schemaReady;
@@ -130,8 +137,27 @@ export function createVercelWan({pool, token, clock = Date.now}) {
     return TOKEN_FORMAT.test(supplied) && timingSafeEqual(createHash('sha256').update(supplied).digest(), tokenHash);
   }
 
-  function available() {
+  async function available() {
+    if (cache) {
+      try { return Number(await cache.get(READY_HINT)) > clock(); }
+      catch { /* Use the last database heartbeat if the cache is unavailable. */ }
+    }
     return locked((client, now, readyUntil) => readyUntil > now);
+  }
+
+  async function rememberReady(ready) {
+    const readyUntil = Number(await cache.get(READY_HINT)) || 0;
+    const now = clock();
+    if (ready && readyUntil <= now + READY_REFRESH_MS) {
+      await cache.set(READY_HINT, now + READY_TTL_S * 1000, {ttl:READY_TTL_S});
+    } else if (!ready && readyUntil > now) {
+      await cache.set(READY_HINT, 0, {ttl:READY_TTL_S});
+    }
+  }
+
+  async function scheduleCleanup(client) {
+    const {rows:[next]} = await client.query('SELECT min(expires_at) AS due FROM mf_wan_job');
+    await cache.set(CLEANUP_HINT, Number(next.due), {ttl:CLEANUP_HINT_TTL_S}).catch(() => {});
   }
 
   function start(owner, id, type, bytes, {width, height} = {}) {
@@ -158,6 +184,10 @@ export function createVercelWan({pool, token, clock = Date.now}) {
       if ((await client.query("SELECT 1 FROM mf_wan_job WHERE state = 'pending'")).rowCount) {
         throw motionError(429, '진행 중인 Wan 영상 작업이 끝난 뒤 다시 시도해 주세요.');
       }
+      if (cache) {
+        try { readyUntil = Number(await cache.get(READY_HINT)) || 0; }
+        catch { /* Use the last database heartbeat if the cache is unavailable. */ }
+      }
       if (readyUntil <= now) throw motionError(503, DISCONNECTED);
       await client.query(`
         INSERT INTO mf_wan_daily (day, owner, used) VALUES ($1, '', 1), ($1, $2, 1)
@@ -167,23 +197,49 @@ export function createVercelWan({pool, token, clock = Date.now}) {
         INSERT INTO mf_wan_job (owner, id, worker_id, digest, expires_at, width, height, image)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, state
       `, [owner, id, randomUUID(), digest, now + CLAIM_TIMEOUT, width, height, bytes]);
+      if (cache) {
+        // Publish after the insert and before the commit. A failed cache write rolls back the job and quota.
+        await cache.set(PENDING_HINT, true, {ttl:PENDING_TTL_S}).catch(() => {
+          throw motionError(503, 'Wan 작업을 연결하지 못했어요. 잠시 후 다시 시도해 주세요.');
+        });
+        await scheduleCleanup(client);
+      }
       return describe(job);
     });
   }
 
-  function claim(input) {
+  async function claim(input) {
     if (typeof input?.ready !== 'boolean') throw motionError(400, 'Wan 작업을 받을 수 있는지 확인해 주세요.');
+    let cleanupDue = false;
+    if (cache) {
+      try {
+        await rememberReady(input.ready);
+        const [pending, due] = await Promise.all([input.ready && cache.get(PENDING_HINT), cache.get(CLEANUP_HINT)]);
+        cleanupDue = due > 0 && due <= clock();
+        if (!pending) {
+          if (!cleanupDue) return null;
+          return locked(async client => {
+            await scheduleCleanup(client);
+            return null;
+          });
+        }
+      } catch { /* Check the database when the cache is unavailable. */ }
+    }
     return locked(async (client, now) => {
       await client.query('UPDATE mf_wan_worker SET ready_until = $1 WHERE singleton', [input.ready ? now + WORKER_TIMEOUT : 0]);
       if (!input.ready) return null;
       const {rows:[job]} = await client.query(`
         SELECT worker_id, image, width, height FROM mf_wan_job WHERE state = 'pending' AND lease IS NULL
       `);
-      if (!job) return null;
+      if (!job) {
+        if (cleanupDue) await scheduleCleanup(client);
+        return null;
+      }
       const lease = randomUUID();
       await client.query(`
         UPDATE mf_wan_job SET lease = $2, image = NULL, deadline = $3, expires_at = $4 WHERE worker_id = $1
       `, [job.worker_id, lease, now + RENDER_TIMEOUT, now + WORKER_TIMEOUT]);
+      if (cleanupDue) await scheduleCleanup(client);
       return {
         jobId:job.worker_id, lease, type:'image/jpeg', width:job.width, height:job.height,
         imageBase64:Buffer.from(job.image).toString('base64'), videoChunkBytes:WAN_VERCEL_CHUNK_BYTES
@@ -204,14 +260,16 @@ export function createVercelWan({pool, token, clock = Date.now}) {
     return locked(client => leasedJob(client, id, lease, true));
   }
 
-  function heartbeat(id, lease) {
-    return locked(async (client, now) => {
+  async function heartbeat(id, lease) {
+    const active = await locked(async (client, now) => {
       const job = await leasedJob(client, id, lease, true);
-      if (job.state === 'ready') return;
+      if (job.state === 'ready') return false;
       const until = now + WORKER_TIMEOUT;
       await client.query('UPDATE mf_wan_worker SET ready_until = $1 WHERE singleton', [until]);
       await client.query('UPDATE mf_wan_job SET expires_at = $2 WHERE worker_id = $1', [id, Math.min(until, Number(job.deadline))]);
+      return true;
     });
+    if (cache && active) await rememberReady(true).catch(() => {});
   }
 
   function fail(id, lease) {
@@ -222,6 +280,7 @@ export function createVercelWan({pool, token, clock = Date.now}) {
         UPDATE mf_wan_job SET state = 'failed', lease = NULL, status_code = 502, message = $2,
           result_length = NULL, received = 0, expires_at = $3 WHERE worker_id = $1
       `, [id, FAILED, now + RESULT_TTL]);
+      if (cache) await scheduleCleanup(client);
     });
   }
 
@@ -258,19 +317,29 @@ export function createVercelWan({pool, token, clock = Date.now}) {
           expires_at = CASE WHEN $4 THEN $5::bigint ELSE expires_at END
         WHERE worker_id = $1
       `, [id, total, received, received === total, now + RESULT_TTL]);
+      if (cache && received === total) await scheduleCleanup(client);
     });
   }
 
   async function findJob(client, owner, id) {
     const {rows:[job]} = await client.query(`
-      SELECT id, state, status_code, message, worker_id, result_length FROM mf_wan_job WHERE owner = $1 AND id = $2
+      SELECT id, state, status_code, message, worker_id, result_length, lease FROM mf_wan_job WHERE owner = $1 AND id = $2
     `, [owner, id]);
     if (!job) throw motionError(404, 'Wan 2.2 영상 작업을 찾을 수 없어요.');
     return job;
   }
 
   function status(owner, id) {
-    return locked(async client => describe(await findJob(client, owner, id)));
+    return locked(async client => {
+      const job = await findJob(client, owner, id);
+      if (cache && job.state === 'pending' && !job.lease) {
+        // A runtime cache eviction cannot remove the durable job. Its normal status poll can restore the hint.
+        try {
+          if (!await cache.get(PENDING_HINT)) await cache.set(PENDING_HINT, true, {ttl:PENDING_TTL_S});
+        } catch { /* Continue reporting the durable state. */ }
+      }
+      return describe(job);
+    });
   }
 
   function video(owner, id) {
