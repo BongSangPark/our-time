@@ -1,4 +1,4 @@
-import {CHAPTERS,FILM_FPS,fmt,draw,faceSafeAspectRange,at,lengthOf,Music,recordFilm,FilmClips,loadMotionClip,sizeFilmCanvas} from "./film.js?v=1.20";
+import {CHAPTERS,FILM_FPS,fmt,draw,faceSafeAspectRange,at,lengthOf,Music,recordFilm,FilmClips,loadMotionClip,sizeFilmCanvas} from "./film.js?v=1.21";
 import {detectPhotoFaces, detectMotionFaces} from "./faces.js?v=2";
 import {initOccasions,descriptions} from "./occasion.js?v=1.13";
 import {editorSnapshot, guardHome} from "./home.js?v=1.2";
@@ -6,14 +6,16 @@ import {photoQuestions} from "./photo-quizzes.js";
 import {mountQuizEditor} from "./quiz-editor.js";
 import {chapterQuizzes, customQuizzes, yearQuiz} from "./quizzes.js";
 import {initChapters} from "./chapters.js";
-import {canUsePhoto, canUseScenarioVideo, packScenario, readScenario, matchPhotoNames, extractMotionPhoto, encodeNarrationWav} from "./scenario.js?v=1.22";
+import {canUsePhoto, canUseScenarioVideo, packScenario, readScenario, matchPhotoNames, extractMotionPhoto, encodeNarrationWav} from "./scenario.js?v=1.23";
 import {motionAvailability, createPhotoMotion} from "./pixverse.js?v=3";
 import {initAccountHeader} from "../account-header.js?v=1.9";
 const $=id=>document.getElementById(id),el=(tag,cls,text)=>{let e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
 const canvas=$("canvas"),ctx=canvas.getContext("2d", {alpha:false}),music=new Music();
 const player = canvas.parentElement;
 const exportCanvas = document.createElement("canvas");
+const mfOrderId = new URLSearchParams(location.search).get("order");
 const MAX_PROJECT_PHOTOS = 30;
+const MAX_FILM_ICON_BYTES = 768 * 1024;
 const photoLimitMessage = `사진은 한 편에 ${MAX_PROJECT_PHOTOS}장까지 담을 수 있어요.`;
 let photos=[],segments=[],elapsed=0,running=false,raf=0,lastTick=0,lastIndex=-1,quizWait=false,exporting=false,dirty=false,aiReady=false,voiceReady=false,building=false,revision=0;
 const narrationCache=new Map();let occasions, chapters, studioRole, openingStory = false, loadingPhotos = false, photoToRelink;
@@ -22,6 +24,8 @@ let projectVoiceConsent = false;
 let startingPlayback = false, voiceServiceError = "";
 let projectFraming, previousFraming, paintedPhoto;
 let motionService, motionRequest, motionOwner, motionChecking = false, motionFeedback = "";
+let filmIcon, filmIconRequest, filmIconReady, filmIconFeedback = "";
+let orderAllowsFilmIcon = mfOrderId ? undefined : true;
 const motionJobs = new WeakMap();
 const motionProviderLabel = provider => provider === "wan" ? "Wan 2.2" : "PixVerse";
 const selectedMotionProvider = () => motionService?.wanEnabled ? "wan" : "pixverse";
@@ -72,6 +76,20 @@ function syncProjectControls() {
   const canPlay = hasScenario && photos.every(photo => photo.img);
   const hasTimeline = canPlay && segments.length > 0 && !dirty;
 
+  $("filmIconControls").hidden = !studioRole;
+  const iconButton = $("createFilmIcon");
+  iconButton.disabled = busy || Boolean(filmIconRequest) || !canCreateFilmIcon();
+  iconButton.textContent = filmIconRequest ? "AI 아이콘 만드는 중…" : currentFilmIcon() ? "AI 아이콘 다시 만들기" : "AI 아이콘 만들기";
+  const iconUnavailable = studioRole && filmIconReady === false ? "서버에서 AI 아이콘을 사용할 수 없어요." : "";
+  const iconOrderNote = studioRole && orderAllowsFilmIcon === false ? "결제와 AI 사용 동의를 확인한 뒤 아이콘을 만들 수 있어요." : "";
+  const iconStatus = filmIconFeedback || iconUnavailable || iconOrderNote;
+  if ($("filmIconStatus").textContent !== iconStatus) $("filmIconStatus").textContent = iconStatus;
+  const opening = segments[0], nextIcon = currentFilmIcon()?.image;
+  if (!building && !exporting && opening && opening.icon !== nextIcon) {
+    opening.icon = nextIcon;
+    if (!running) paintPreview();
+  }
+
   $("build").disabled = busy || studioRole === undefined || (Boolean(studioRole) && !canPlay);
   $("generateSubtitles").disabled = busy || !studioRole || !hasScenario;
   const motionButton = $("motionGenerate");
@@ -119,9 +137,87 @@ function mark() {
   $("subtitleResult").textContent = "";
   syncProjectControls();
 }
-const filmTitle = () => $("title").value.trim() || "우리의 시간";
+const enteredFilmTitle = () => $("title").value.trim();
+const filmTitle = () => enteredFilmTitle() || "우리의 시간";
+function currentFilmIcon() {
+  if (filmIcon?.title === enteredFilmTitle()) return filmIcon;
+}
+function canCreateFilmIcon() {
+  return Boolean(studioRole && filmIconReady && orderAllowsFilmIcon && enteredFilmTitle());
+}
+function clearFilmIcon() {
+  filmIconRequest?.controller.abort();
+  filmIconRequest = undefined;
+  filmIcon = undefined;
+  filmIconFeedback = "";
+  if ($("filmIconDialog").open) $("filmIconDialog").close();
+}
 function updatePreviewTitle() {
   $("previewTitle").textContent = filmTitle();
+  const icon = currentFilmIcon();
+  const preview = $("previewFilmIcon");
+  preview.hidden = !icon;
+  if (!icon) preview.removeAttribute("src");
+  else if (preview.getAttribute("src") !== icon.dataUrl) preview.src = icon.dataUrl;
+}
+async function readFilmIcon({title, dataUrl}) {
+  const decoded = await image(dataUrl);
+  if (!decoded.naturalWidth || decoded.naturalWidth !== decoded.naturalHeight || decoded.naturalWidth > 1024) {
+    throw Error("만들어진 아이콘을 열 수 없어요.");
+  }
+  return {title, dataUrl, image:decoded};
+}
+function iconDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+$("createFilmIcon").onclick = () => {
+  if ($("createFilmIcon").disabled || !canCreateFilmIcon()) return;
+  $("filmIconConsentTitle").textContent = enteredFilmTitle();
+  $("filmIconDialog").showModal();
+};
+$("confirmFilmIcon").onclick = async () => {
+  if (!$("filmIconDialog").open) return;
+  const title = $("filmIconConsentTitle").textContent;
+  $("filmIconDialog").close();
+  if ($("createFilmIcon").disabled || !canCreateFilmIcon() || title !== enteredFilmTitle()) return;
+  const request = {title, controller:new AbortController()};
+  filmIconRequest = request;
+  filmIconFeedback = "제목에 어울리는 AI 아이콘을 만드는 중이에요.";
+  syncProjectControls();
+  try {
+    const response = await fetch("./api/icon", {
+      method:"POST",
+      headers:{"Content-Type":"application/json","X-MF-Request":"1"},
+      cache:"no-store",
+      signal:request.controller.signal,
+      body:JSON.stringify(mfOrderId ? {title,consent:true,orderId:mfOrderId} : {title,consent:true})
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      throw Error(result?.error || "AI 아이콘을 만들지 못했어요. 잠시 후 다시 시도해 주세요.");
+    }
+    const blob = await response.blob();
+    if (blob.type !== "image/webp" || !blob.size || blob.size > MAX_FILM_ICON_BYTES) {
+      throw Error("만들어진 아이콘을 열 수 없어요.");
+    }
+    const icon = await readFilmIcon({title, dataUrl:await iconDataUrl(blob)});
+    if (filmIconRequest !== request || !studioRole || title !== enteredFilmTitle()) return;
+    filmIcon = icon;
+    filmIconFeedback = "AI 아이콘을 만들었어요.";
+    updatePreviewTitle();
+  } catch (error) {
+    if (filmIconRequest === request) filmIconFeedback = error.message || "AI 아이콘을 만들지 못했어요.";
+  } finally {
+    if (filmIconRequest === request) {
+      filmIconRequest = undefined;
+      syncProjectControls();
+    }
+  }
 }
 function updateProjectBadge() {
   const badge = $("projectBadge");
@@ -129,14 +225,19 @@ function updateProjectBadge() {
   badge.textContent = photos.every(photo => photo.sample) ? "샘플 영화" : "내 영화 · 전체";
 }
 $("title").oninput = () => {
+  const title = enteredFilmTitle();
+  if ((filmIcon && filmIcon.title !== title) || (filmIconRequest && filmIconRequest.title !== title)) clearFilmIcon();
+  else if (!filmIcon && !filmIconRequest) filmIconFeedback = "";
   updatePreviewTitle();
   if (building || exporting) {
     mark();
   } else if (segments.length) {
     segments[0].title = filmTitle();
+    segments[0].icon = currentFilmIcon()?.image;
     if (!running) paintPreview();
   }
   $("storySaveResult").textContent = "";
+  syncProjectControls();
 };
 $("editFilmTitle").onclick = () => {
   if (!requireStudioLogin()) return;
@@ -656,6 +757,7 @@ async function loadDemo() {
     previewClips.clear();
     discardPhotoUrls(photos);
     photos = samples;
+    clearFilmIcon();
     motionFeedback = "";
     preparedNarration = undefined;
     projectVoiceConsent = false;
@@ -932,6 +1034,7 @@ async function build(allowAI = false, chosen = false, prepared = null, {draftCap
     }
     previewClips.clear();
     setFilmSize(rows);
+    opening.icon = currentFilmIcon()?.image;
     segments=seq;dirty=false;elapsed=0;lastIndex=-1;
     projectFraming = {min:0, max:Infinity};
     for (const segment of photoScenes.values()) {
@@ -1362,8 +1465,10 @@ $("downloadStory").onclick = () => {
     const hasAudio = audio.opening || audio.photos.some(Boolean) || quizzes.length > 0;
     const videos = rows.map(photo => isGeneratedMotion(photo.motion) ? photo.motion.blob : null);
     const hasVideos = videos.some(Boolean);
+    const icon = currentFilmIcon();
     const scenario = {
       title: $("title").value,
+      filmIcon: icon ? {title:icon.title, dataUrl:icon.dataUrl} : undefined,
       occasion: $("occasion").value,
       occasionStyle: occasions.profile().style,
       mode: $("mode").value,
@@ -1380,14 +1485,14 @@ $("downloadStory").onclick = () => {
         return photo;
       }),
       segments: previewReady
-        ? segments.map(({image, voice, motion, faces, motionFaces, ...segment}) => ({ ...segment, hasNarration:!!voice }))
+        ? segments.map(({image, icon, voice, motion, faces, motionFaces, ...segment}) => ({ ...segment, hasNarration:!!voice }))
         : []
     };
     download(packScenario(scenario, rows.map(photo => photo.blob ?? null),
       hasAudio ? audio : undefined, hasVideos ? videos : undefined), "memory-story.mfstory");
     home.markSaved();
     const missing = rows.filter(photo => !photo.img).length;
-    const media = [hasVideos && "생성 영상", hasAudio && "AI 목소리"].filter(Boolean).join("과 ");
+    const media = [hasVideos && "생성 영상", hasAudio && "AI 목소리", icon && "AI 아이콘"].filter(Boolean).join(" · ");
     storyFeedback(missing
       ? `원본이 연결되지 않은 사진 ${missing}장을 제외하고 시나리오를 저장했어요.`
       : media ? `${media}도 담은 시나리오 다운로드를 시작했어요.` : "편집용 시나리오 다운로드를 시작했어요.");
@@ -1481,6 +1586,7 @@ async function openScenario(file) {
     if (!scenario.photos.length) throw Error("사진이 0장인 빈 시나리오예요. 사진을 넣어 저장한 시나리오 파일을 선택해 주세요.");
     loaded = await scenarioPhotos(scenario);
     const saved = await readSavedNarration(scenario, loaded);
+    const restoredIcon = scenario.filmIcon ? await readFilmIcon(scenario.filmIcon).catch(() => undefined) : undefined;
     if (!studioRole || building || exporting) throw Error("현재 작업이 끝난 뒤 다시 불러와 주세요.");
     if (home.hasChanges() && !confirm("저장하지 않은 편집 내용을 불러온 시나리오로 바꿀까요?")) {
       storyFeedback("불러오기를 취소했어요.");
@@ -1490,6 +1596,8 @@ async function openScenario(file) {
     previewClips.clear();
     discardPhotoUrls(photos);
     photos = loaded;
+    clearFilmIcon();
+    filmIcon = restoredIcon;
     motionFeedback = "";
     preparedNarration = undefined;
     projectVoiceConsent = false;
@@ -1525,6 +1633,7 @@ async function openScenario(file) {
     let message = `${file.name} 불러오기 완료 · 사진 ${photos.length}장 · 자막 ${captionCount}개`;
     const videos = generatedMotionSummary(photos);
     if (videos.length) message += ` · ${videos.join(" · ")}`;
+    if (currentFilmIcon()) message += " · AI 아이콘";
     if (scenario.videoUnreadable || photos.some(photo => photo.savedVideoUnreadable)) {
       message += " · 읽을 수 없는 영상이 있는 사진은 원본 사진으로 표시해요.";
     }
@@ -1700,7 +1809,8 @@ function editorFields() {
     ...["title","occasion","voiceGender","mode","duration"].map(id => $(id).value),
     ...["music","aiCaptions"].map(id => $(id).checked),
     chapters.names,
-    hasIntro || tracks.some(Boolean) || voicedQuestions.length ? [hasIntro, tracks, voicedQuestions] : null
+    hasIntro || tracks.some(Boolean) || voicedQuestions.length ? [hasIntro, tracks, voicedQuestions] : null,
+    currentFilmIcon()?.dataUrl ?? null
   ];
 }
 const readEdits = () => editorSnapshot(editorFields(), photos);
@@ -1711,6 +1821,7 @@ const home = guardHome({
   pending() {
     if (openingStory) return "시나리오를 불러오는 중이에요. 이동하면 작업이 중단돼요.";
     if (motionRequest) return "사진을 영상으로 만드는 중이에요. 이동하면 앱의 대기가 중단되며 이미 요청한 작업은 계속될 수 있어요.";
+    if (filmIconRequest) return "AI 아이콘을 만드는 중이에요. 이동하면 지금 화면에서 결과를 받을 수 없어요.";
     if (subtitleRequest) return "자막과 음성을 만드는 중이에요. 이동하면 작업이 중단돼요.";
     if (exporting) return "홈으로 이동하면 영상 저장이 중단되고 저장하지 않은 내용이 사라져요.";
     if (building) return "홈으로 이동하면 영화 제작이 중단되고 저장하지 않은 내용이 사라져요.";
@@ -1719,7 +1830,6 @@ const home = guardHome({
   }
 });
 
-const mfOrderId = new URLSearchParams(location.search).get("order");
 async function refreshVoiceStatus() {
   try {
     const response = await fetch("./api/status", {cache:"no-store"});
@@ -1728,6 +1838,7 @@ async function refreshVoiceStatus() {
     const importedOrder = status.role === "admin" && Boolean(mfOrderId);
     aiReady = importedOrder && status.ai === true;
     voiceReady = (status.role === "customer" || status.role === "admin") && status.voice === true;
+    filmIconReady = status.icon === true;
     voiceServiceError = voiceReady ? "" : voiceErrors[503];
     $("voiceSettings").hidden = !voiceReady;
     $("voiceSetupNote").hidden = voiceReady;
@@ -1736,6 +1847,7 @@ async function refreshVoiceStatus() {
   } catch (error) {
     aiReady = false;
     voiceReady = false;
+    filmIconReady = false;
     voiceServiceError = error.message;
     $("voiceSettings").hidden = true;
     $("voiceSetupNote").hidden = !studioRole;
@@ -1768,6 +1880,8 @@ const accountHeader = initAccountHeader({
     const nextRole = profile?.role ?? null;
     const nextOwner = nextRole ? profile.username : null;
     if (nextOwner !== motionOwner) {
+      clearFilmIcon();
+      updatePreviewTitle();
       motionRequest?.abort();
       motionOwner = nextOwner;
       motionService = undefined;
@@ -1806,6 +1920,8 @@ async function mfFetch(p,options={}) {
  try{
   const response=await fetch(new URL("api/admin/orders/"+mfOrderId,mfBase));if(!response.ok)throw Error("주문 접근 권한이 없습니다.");
   const o=await response.json(),e=o.event;
+  clearFilmIcon();
+  orderAllowsFilmIcon = e.aiConsent === true && o.paid === true;
   $("title").value=e.title||o.title||"우리의 시간";
   if(occasions.has(e.occasion))occasions.set(e.occasion);else {const option=el("option",null,e.occasion||"기타");option.value=e.occasion||"기타";$("occasion").append(option);$("occasion").value=option.value}
   $("mode").value=e.quiz?"emotion":"film";

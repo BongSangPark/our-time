@@ -65,6 +65,8 @@ assert.equal((await anonymous('/studio/sw.js')).status,200);
 assert.match(publicStudio.body.toString(), /id="loginRequired"/);
 assert.match(publicStudio.body.toString(), /로그인해야 사진을 추가하고 스토리 영화를 만들 수 있어요/);
 assert.match(publicStudio.body.toString(), /id="addPhoto"/);
+assert.match(publicStudio.body.toString(), /id="createFilmIcon"/);
+assert.match(publicStudio.body.toString(), /<dialog id="filmIconDialog"/);
 assert.match(publicStudio.body.toString(), /id="aiConsent"/);
 assert.match(publicStudio.body.toString(), /id="buildConfirm"[^>]*disabled/);
 assert.match(publicStudio.body.toString(), /id="generateSubtitles"[^>]*disabled/);
@@ -79,6 +81,7 @@ assert.equal((await anonymous('/studio/pixverse.js?v=3')).status,200);
 assert.equal((await anonymous('/studio/demo/05.svg')).status,200);
 assert.equal((await anonymous('/studio/?order=0123456789abcdef01234567')).headers.get('location'),'/studio/');
 assert.equal((await anonymous('/studio/api/status')).status,401);
+assert.equal((await post(anonymous,'/studio/api/icon',{title:'별빛 여행',consent:true})).status,401);
 assert.equal((await post(anonymous,'/studio/api/voice',{text:'시험 문장',consent:true})).status,401);
 assert.equal((await post(anonymous,'/studio/api/draft',{chapter:'졸업식',consent:true})).status,401);
 assert.equal((await post(anonymous,'/studio/api/draft',{chapters:['졸업식','첫 여행'],consent:true})).status,401);
@@ -97,7 +100,7 @@ const studioURL = '/studio/?order=0123456789abcdef01234567';
 const studio = await admin(studioURL);
 assert.equal(studio.status,200);
 assert.match(studio.body.toString(), /id="chapterDialog"/);
-assert.match(studio.body.toString(), /app\.js\?v=1\.50/);
+assert.match(studio.body.toString(), /app\.js\?v=1\.51/);
 assert.match(studio.body.toString(), /최대 30장/);
 assert.match(studio.body.toString(), /<dialog id="photoLimitDialog"/);
 assert.match(studio.body.toString(), /id="accountTrigger"[^>]*>회원정보/);
@@ -130,7 +133,7 @@ assert.match(customerStudio.body.toString(), /id="downloadStory"[\s\S]*id="story
 assert.equal((await optional('/studio/app.js?v=1.17')).status,200);
 assert.match(customerStudio.body.toString(), /id="openStory"[^>]*>시나리오 불러오기/);
 assert.deepEqual((await optional('/studio/api/status')).body,{
-  role:'customer',ai:false,voice:false,accessCodeRequired:false
+  role:'customer',ai:false,voice:false,icon:false,accessCodeRequired:false
 });
 const privateStudio = await optional(studioURL);
 assert.equal(privateStudio.status,302);
@@ -139,6 +142,11 @@ assert.equal((await post(optional,'/studio/api/story',{orderId:'0123456789abcdef
 assert.equal((await post(optional,'/studio/api/voice',{text:'시험 문장'})).status,400);
 assert.equal((await post(optional,'/studio/api/voice',{text:'시험 문장',consent:true,orderId:'0123456789abcdef01234567'})).status,403);
 assert.equal((await post(optional,'/studio/api/voice',{text:'시험 문장',consent:true})).status,503);
+assert.equal((await post(optional,'/studio/api/icon',{title:'별빛 여행'})).status,400);
+assert.equal((await post(optional,'/studio/api/icon',{title:' ',consent:true})).status,400);
+assert.equal((await post(optional,'/studio/api/icon',{title:'a'.repeat(51),consent:true})).status,400);
+assert.equal((await post(optional,'/studio/api/icon',{title:'별빛 여행',consent:true,orderId:'0123456789abcdef01234567'})).status,403);
+assert.equal((await post(optional,'/studio/api/icon',{title:'별빛 여행',consent:true})).status,503);
 assert.equal((await post(optional,'/studio/api/draft',{chapter:'졸업식'})).status,400);
 assert.equal((await post(optional,'/studio/api/draft',{chapter:'졸업식',consent:true})).status,503);
 assert.equal((await post(optional,'/studio/api/draft',{chapters:['졸업식','첫 여행']})).status,400);

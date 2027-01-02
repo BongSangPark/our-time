@@ -11,6 +11,7 @@ import { configuredMailer } from './reset-mail.mjs';
 import {parseEnv} from 'node:util';
 import {draftChapterTitles, makeStory, makeStoryDraft} from './api/story.mjs';
 import {renderVoice} from './api/voice.mjs';
+import {renderFilmIcon} from './api/film-icon.mjs';
 import {createPixverseService} from './api/pixverse.mjs';
 import {createMotionJobs} from './api/motion-jobs.mjs';
 import {createLocalWanClient, wanJpegDimensions} from './api/local-wan.mjs';
@@ -39,6 +40,7 @@ const wan = wanBackend && createMotionJobs({
   accountDailyLimit:wanRelay ? 60 : undefined, dailyLimit:wanRelay ? 60 : undefined
 });
 const motionJobId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+const activeFilmIcons = new Set();
 const sessions=new Map(), attempts=new Map();let pending=Promise.resolve(), aiCalls=0, day='';
 const exclusive=fn=>{const run=pending.then(fn,fn);pending=run.catch(()=>{});return run};
 const orderPath=id=>path.join(DATA,id), validId=id=>/^[a-f0-9]{24}$/.test(id);
@@ -217,6 +219,37 @@ async function accountRequest(req, res, route) {
   });
 }
 function limitAI(){let d=new Date().toISOString().slice(0,10);if(d!==day){day=d;aiCalls=0}if(++aiCalls>100)fail(429,'일일 AI 사용 한도에 도달했습니다.')}
+async function filmIconResponse(req, res, current, input) {
+  if (input.consent !== true) fail(400, '아이콘을 만들려면 영화 제목 전송에 동의해 주세요.');
+  const title = typeof input.title === 'string' ? input.title.trim() : '';
+  if (!title || title.length > 50 || /[\x00-\x1f\x7f]/.test(title)) {
+    fail(400, '영화 제목을 1자부터 50자까지 입력해 주세요.');
+  }
+  if (!process.env.OPENAI_API_KEY) fail(503, 'AI 아이콘 서비스 설정을 확인해 주세요.');
+  if (activeFilmIcons.has(current.username) || activeFilmIcons.size >= 2) {
+    fail(429, '아이콘을 만드는 중이에요. 잠시 후 다시 시도해 주세요.');
+  }
+  rateLimit(req, 'film-icon', 8, current.username);
+  limitAI();
+  const controller = new AbortController();
+  const disconnect = () => controller.abort();
+  res.once('close', disconnect);
+  activeFilmIcons.add(current.username);
+  try {
+    const result = await renderFilmIcon(title, {signal: controller.signal});
+    if (res.destroyed) return;
+    if (session(req) !== current) fail(401, '로그인이 필요합니다.');
+    if (result.status !== 200) return out(res, result.status, {error:result.error});
+    headers(res, 'image/webp');
+    res.setHeader('X-AI-Generated', 'true');
+    res.setHeader('Content-Length', result.image.length);
+    res.writeHead(200);
+    return res.end(result.image);
+  } finally {
+    res.off('close', disconnect);
+    activeFilmIcons.delete(current.username);
+  }
+}
 async function handler(req,res){try{
 let u=new URL(req.url,'http://localhost'),p=u.pathname;if(BASE && p===BASE && req.method==='GET'){res.writeHead(302,{Location:BASE+'/'});return res.end()}if(BASE){if(!p.startsWith(BASE+'/')&&p!==BASE)fail(404,'Not found');p=p.slice(BASE.length)||'/'}
 if (p.startsWith('/studio/api/wan-worker/')) return await wanWorkerRequest(req, res, p);
@@ -357,9 +390,9 @@ if (p === '/studio/api/status') {
   const current = session(req);
   if (!current) fail(401, '로그인이 필요합니다.');
   const voice = Boolean(process.env.OPENAI_API_KEY);
-  return out(res, 200, { role:current.role, ai:current.role === 'admin' && voice, voice, accessCodeRequired:false });
+  return out(res, 200, { role:current.role, ai:current.role === 'admin' && voice, voice, icon:voice, accessCodeRequired:false });
 }
-if (p === '/studio/api/voice' || p === '/studio/api/story' || p === '/studio/api/draft') {
+if (p === '/studio/api/voice' || p === '/studio/api/story' || p === '/studio/api/draft' || p === '/studio/api/icon') {
   const current = session(req);
   if (!current || (p === '/studio/api/story' && current.role !== 'admin')) fail(401, '로그인이 필요합니다.');
   if (req.method !== 'POST') fail(405, '잘못된 요청입니다.');
@@ -374,6 +407,7 @@ if (p === '/studio/api/voice' || p === '/studio/api/story' || p === '/studio/api
   } else if (hasOrder) {
     fail(403, '이 주문의 제작 권한이 없습니다.');
   }
+  if (p === '/studio/api/icon') return await filmIconResponse(req, res, current, input);
   if (p === '/studio/api/draft') {
     if (!draftChapterTitles(input)) fail(400, '장 제목과 텍스트 전송 동의를 확인해 주세요.');
     limitAI();

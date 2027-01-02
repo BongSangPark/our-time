@@ -143,6 +143,36 @@ test('고정된 영상 화면에 얼굴이 다 들어가지 않으면 얼굴을 
   for (const face of faces) assertFaceVisible(withinClip, face, clip.width, clip.height);
 });
 
+test('가로와 세로 오프닝에서 영화 아이콘을 제목 위에 표시한다', () => {
+  const icon = {naturalWidth:1024, naturalHeight:1024};
+  const opening = {type:'title', kicker:'OUR MEMORY FILM', title:'우리의 영화', subtitle:'함께한 시간'};
+
+  function drawOpening(width, height, segment) {
+    const ctx = canvas(width,height);
+    const texts = [];
+    ctx.strokeRect = () => {};
+    ctx.roundRect = () => {};
+    ctx.fill = () => {};
+    ctx.measureText = text => ({width:text.length * 24});
+    ctx.fillText = (_, x, y) => texts.push({x,y});
+    draw(ctx, segment);
+    return {frames:ctx.frames, texts};
+  }
+
+  for (const [width,height] of [[1280,720], [720,1280]]) {
+    const original = drawOpening(width, height, opening);
+    const illustrated = drawOpening(width, height, {...opening,icon});
+    assert.equal(original.frames.length,0);
+    assert.deepEqual(illustrated.texts,original.texts);
+    assert.equal(illustrated.frames.length,1);
+    const badge = illustrated.frames[0];
+    assert.equal(badge.image,icon);
+    assert.equal(badge.width,badge.height);
+    assert.equal(badge.x + badge.width / 2,width / 2);
+    assert.ok(badge.y >= 0 && badge.y + badge.height < illustrated.texts[0].y);
+  }
+});
+
 test('긴 사진 자막을 가로·세로 화면에 끝까지 표시한다', () => {
   const caption = '오늘따뜻한기억'.repeat(20);
   const year = '2026-12-31';

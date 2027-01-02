@@ -7,6 +7,9 @@ const MAX_MANIFEST_BYTES = 8 * 1024 * 1024;
 const WAV_HEADER_BYTES = 44;
 const MAX_AUDIO_TRACK_BYTES = 16 * 1024 * 1024;
 const MAX_SCENARIO_AUDIO_BYTES = 256 * 1024 * 1024;
+const MAX_FILM_ICON_BYTES = 768 * 1024;
+const MAX_FILM_ICON_EDGE = 1024;
+const filmIconPrefix = 'data:image/webp;base64,';
 const wavType = 'audio/wav';
 const mp4Type = 'video/mp4';
 const wavTags = [[0,'RIFF'], [8,'WAVE'], [12,'fmt '], [36,'data']];
@@ -18,6 +21,53 @@ const MAX_QUIZ_VOICES = MAX_SCENARIO_PHOTOS * MAX_PHOTO_QUESTIONS;
 const MAX_QUESTION_LENGTH = 90;
 const imageTypes = new Set(['image/jpeg','image/png','image/webp','image/gif','image/svg+xml']);
 const text = (value, max) => typeof value === 'string' ? value.slice(0, max) : '';
+
+function squareWebPIcon(binary) {
+  if (binary.length < 25 || binary.length > MAX_FILM_ICON_BYTES ||
+      binary.slice(0, 4) !== 'RIFF' || binary.slice(8, 12) !== 'WEBP') return false;
+  const bytes = new DataView(Uint8Array.from(binary, character => character.charCodeAt(0)).buffer);
+  const chunkSize = bytes.getUint32(16, true);
+  if (bytes.getUint32(4, true) !== binary.length - 8 ||
+      20 + chunkSize + chunkSize % 2 > binary.length) return false;
+
+  let width, height;
+  switch (binary.slice(12, 16)) {
+    case 'VP8 ':
+      if (chunkSize < 10 || (bytes.getUint8(20) & 1) !== 0 || binary.slice(23, 26) !== '\x9d\x01\x2a') return false;
+      width = bytes.getUint16(26, true) & 0x3fff;
+      height = bytes.getUint16(28, true) & 0x3fff;
+      break;
+    case 'VP8L': {
+      if (chunkSize < 5 || bytes.getUint8(20) !== 0x2f) return false;
+      const dimensions = bytes.getUint32(21, true);
+      if (dimensions >>> 29) return false;
+      width = 1 + (dimensions & 0x3fff);
+      height = 1 + ((dimensions >>> 14) & 0x3fff);
+      break;
+    }
+    case 'VP8X':
+      if (chunkSize !== 10 || (bytes.getUint8(20) & 0x02) !== 0) return false;
+      // The extended WebP header stores each canvas dimension in three bytes.
+      width = 1 + (bytes.getUint32(23, true) >>> 8);
+      height = 1 + (bytes.getUint32(26, true) >>> 8);
+      break;
+    default:
+      return false;
+  }
+  return width > 0 && width === height && width <= MAX_FILM_ICON_EDGE;
+}
+
+function readFilmIcon(value, movieTitle) {
+  const title = typeof value?.title === 'string' ? value.title.trim() : '';
+  const dataUrl = value?.dataUrl;
+  if (!title || title !== movieTitle.trim() ||
+      typeof dataUrl !== 'string' || !dataUrl.startsWith(filmIconPrefix) ||
+      dataUrl.length > filmIconPrefix.length + 4 * Math.ceil(MAX_FILM_ICON_BYTES / 3)) return undefined;
+  const encoded = dataUrl.slice(filmIconPrefix.length);
+  if (encoded.length % 4 !== 0 || !/^[a-z0-9+/]+={0,2}$/i.test(encoded) ||
+      !squareWebPIcon(atob(encoded))) return undefined;
+  return {title, dataUrl};
+}
 
 function mp4Range(bytes, view, start) {
   let offset = start, media = false, metadata = false;
@@ -202,7 +252,10 @@ export function packScenario(scenario, images, audio, videos) {
     if (total > MAX_SCENARIO_VIDEO_BYTES) throw Error('시나리오에 저장할 영상 파일이 너무 커요.');
     if (total) videoEntries = {audioBytes:audioFiles.reduce((sum, clip) => sum + clip.size, 0), clips};
   }
-  const manifest = new TextEncoder().encode(JSON.stringify({ ...scenario, images:entries, audio:audioEntries, videos:videoEntries }));
+  const filmIcon = readFilmIcon(scenario.filmIcon, text(scenario.title,50));
+  const manifest = new TextEncoder().encode(JSON.stringify({
+    ...scenario, filmIcon, images:entries, audio:audioEntries, videos:videoEntries
+  }));
   if (manifest.length > MAX_MANIFEST_BYTES) throw Error('시나리오 내용이 너무 길어요.');
   const header = new Uint8Array(HEADER_BYTES);
   header.set(new TextEncoder().encode(MAGIC));
@@ -215,8 +268,11 @@ function readMetadata(raw) {
     throw Error('우리의 시간에서 저장한 시나리오 파일을 선택해 주세요.');
   }
   const chapters = chapterNamesFromStorage(raw.chapters);
+  const title = text(raw.title,50);
+  const filmIcon = readFilmIcon(raw.filmIcon, title);
   return {
-    title:text(raw.title,50),
+    title,
+    ...(filmIcon ? {filmIcon} : {}),
     occasion:text(raw.occasion,30),
     occasionStyle:text(raw.occasionStyle,20),
     mode:raw.mode === 'film' ? 'film' : 'emotion',

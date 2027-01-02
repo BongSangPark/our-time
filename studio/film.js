@@ -443,6 +443,21 @@ function titleCard(ctx, seg, time, width, height) {
   ctx.textBaseline = "top";
 
   const {styled, gap, padding, top} = filmTitleLayout(ctx, seg, width, height);
+  const iconSize = Math.min(112, Math.floor(top - border - 40));
+  if (seg.icon?.naturalWidth && seg.icon.naturalHeight && iconSize >= 32) {
+    const x = (width - iconSize) / 2;
+    const y = top - iconSize - 23;
+    ctx.save();
+    ctx.fillStyle = "#fff6e6";
+    ctx.beginPath();
+    ctx.roundRect(x - 4, y - 4, iconSize + 8, iconSize + 8, 16);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.roundRect(x, y, iconSize, iconSize, 12);
+    ctx.clip();
+    ctx.drawImage(seg.icon, x, y, iconSize, iconSize);
+    ctx.restore();
+  }
   let y = top;
   for (const block of styled) {
     if (block.subtitle) {

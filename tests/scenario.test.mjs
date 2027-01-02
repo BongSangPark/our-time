@@ -49,6 +49,25 @@ test('기존 JSON 시나리오는 원본 연결이 필요한 상태로 불러온
   await assert.rejects(readScenario(new Blob(['not a scenario'])), /읽을 수 없어요/);
 });
 
+test('제목에 맞는 영화 아이콘을 시나리오에 저장하고 다시 불러온다', async () => {
+  const dataUrl = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAUAAAAfQ0Uo3rP+BiOh/AAA=';
+  const filmIcon = { title:story.title, dataUrl };
+  const restored = await readScenario(packScenario({...story, filmIcon}, [null,null]));
+  assert.deepEqual(restored.filmIcon, filmIcon);
+
+  const invalidIcons = [
+    {...filmIcon, title:'다른 영화'},
+    {...filmIcon, dataUrl:'https://example.invalid/movie-icon.webp'},
+    {...filmIcon, dataUrl:dataUrl.replace('image/webp', 'image/svg+xml')},
+    {...filmIcon, dataUrl:dataUrl.slice(0,-4)}
+  ];
+  for (const invalid of invalidIcons) {
+    const legacy = await readScenario(new Blob([JSON.stringify({...story, filmIcon:invalid})]));
+    assert.equal(legacy.filmIcon, undefined);
+    assert.equal(legacy.photos.length, story.photos.length);
+  }
+});
+
 function narration(...channels) {
   const samples = channels.map(channel => Float32Array.from(channel));
   return encodeNarrationWav({

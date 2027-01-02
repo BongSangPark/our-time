@@ -105,6 +105,13 @@ input:focus,textarea:focus,select:focus{outline:2px solid #c9a48a;outline-offset
 .film-title-input { display:flex; align-items:stretch; gap:8px; }
 .film-title-input > input { flex:1; }
 .film-title-input > button { flex:none; padding:6px 10px; font-size:13px; }
+.film-icon-controls { margin-top:8px; }
+.film-icon-controls button { min-height:44px; padding:7px 12px; font-size:13px; }
+#filmIconStatus { margin:5px 0 0; }
+#filmIconStatus:empty { display:none; }
+#filmIconConsentTitle { overflow-wrap:anywhere; }
+.preview-film-heading { display:flex; gap:10px; align-items:center; min-width:0; }
+#previewFilmIcon { flex:none; width:44px; height:44px; border:1px solid var(--line); border-radius:11px; object-fit:cover; }
 .exports #generateSubtitles { margin-inline-start:auto; }
 #previewTitle { overflow-wrap:anywhere; }
 .preview-badges { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; }
